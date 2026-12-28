@@ -369,6 +369,14 @@ function actionAddPrice_(d, ctx) {
   return { ids: [symbol + '@' + d.date], warnings: warn ? [warn] : [] };
 }
 
+function ensureTradeSideValidation_() {
+  var sh = sheet_('Investment_Trades');
+  var col = SCHEMA.Investment_Trades.indexOf('side') + 1;
+  if (col < 1) return;
+  var rule = SpreadsheetApp.newDataValidation().requireValueInList(ENUMS.trade_side, true).setAllowInvalid(false).build();
+  sh.getRange(2, col, Math.max(sh.getMaxRows() - 1, 1), 1).setDataValidation(rule);
+}
+
 function actionAddTrade_(d, ctx) {
   ['trade_date', 'account_id', 'asset_id', 'side', 'quantity', 'price', 'fx_source'].forEach(function (k) {
     if (d[k] === undefined || d[k] === '' || d[k] === null) fail_('V1', 'missing ' + k);
@@ -378,10 +386,16 @@ function actionAddTrade_(d, ctx) {
   if (ENUMS.trade_side.indexOf(d.side) < 0) fail_('V1', 'bad side');
   if (ENUMS.fx_source.indexOf(d.fx_source) < 0) fail_('V1', 'bad fx_source');
   var qty = num_(d.quantity), price = num_(d.price), fee = num_(d.fee || 0), tax = num_(d.tax || 0);
-  if (!(qty > 0)) fail_('V1', 'quantity must be > 0');
+  var isCostAdj = d.side === 'cost_adjust';
+  if (isCostAdj) {
+    if (qty !== 0) fail_('V1', 'cost_adjust quantity must be 0');
+    if (!isFinite(price) || price === 0) fail_('V1', 'cost_adjust price (delta) must be non-zero');
+  } else {
+    if (!(qty > 0)) fail_('V1', 'quantity must be > 0');
+    var freePrice = ['split', 'transfer_in', 'transfer_out'].indexOf(d.side) >= 0;
+    if (freePrice ? price < 0 : !(price > 0)) fail_('V1', freePrice ? 'price must be >= 0' : 'price must be > 0');
+  }
   if (fee < 0 || tax < 0) fail_('V1', 'fee/tax must be >= 0');
-  var freePrice = ['split', 'transfer_in', 'transfer_out'].indexOf(d.side) >= 0;
-  if (freePrice ? price < 0 : !(price > 0)) fail_('V1', freePrice ? 'price must be >= 0' : 'price must be > 0');
   var accounts = accountsById_();
   var acc = accounts[d.account_id];
   if (!acc) fail_('V1', 'unknown account ' + d.account_id);
@@ -400,8 +414,8 @@ function actionAddTrade_(d, ctx) {
   if (['sell', 'maturity', 'transfer_out'].indexOf(d.side) >= 0 && qty - held > 0.0000001) {
     fail_('V1', 'quantity exceeds holding ' + held);
   }
-  if (d.side === 'split' && !(held > 0)) fail_('V1', 'split needs an existing holding');
-  var gross = round4_(qty * price);
+  if ((d.side === 'split' || isCostAdj) && !(held > 0)) fail_('V1', d.side + ' needs an existing holding');
+  var gross = isCostAdj ? round4_(price) : round4_(qty * price);
   var net = cashNetForSide_(d.side, gross, fee, tax);
   if (accrued) {
     if (d.side === 'buy' || d.side === 'dividend_reinvest') net = round4_(net - accrued);
@@ -460,6 +474,7 @@ function actionAddTrade_(d, ctx) {
     request_id: ctx.request_id,
     updated_at: at
   };
+  if (isCostAdj) ensureTradeSideValidation_();
   appendRecord_('Investment_Trades', trade);
   audit_(ctx, 'create', 'Investment_Trades', trade.trade_id, null, trade);
   var rebuildWarn = safeRebuildHoldings_();

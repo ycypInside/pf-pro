@@ -48,6 +48,7 @@ export const SIDES = [
   ['transfer_in', '轉入'],
   ['transfer_out', '轉出'],
   ['maturity', '到期'],
+  ['cost_adjust', '成本調整'],
 ];
 
 export const ASSET_CLASS = [

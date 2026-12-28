@@ -247,3 +247,10 @@ test('errors stay in Traditional Chinese without leaking a token', () => {
   assert.match(explainError('bad json', 'parse_error'), /轉址/);
   assert.match(explainError('parse_error', 'lost_body'), /轉址/);
 });
+
+test('tradeEconomics handles cost_adjust with zero cash impact', () => {
+  const e = tradeEconomics({ side: 'cost_adjust', quantity: 0, price: -27005.28, fee: 0, tax: 0, fxRate: 1 });
+  assert.equal(e.gross, -27005.28);
+  assert.equal(e.net, 0);
+  assert.equal(e.netTwd, 0);
+});
