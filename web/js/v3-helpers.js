@@ -140,42 +140,21 @@ export function parseDecisionState(settings) {
  * - decided: locally decided items + decisionState.decided (plus covered live alerts stay out of pending)
  * - ongoing: all other live alerts NOT in covered_rules and NOT in pending (e.g. drawdown reviews, cash brake, stale) — kept accessible in collapsed section and NEVER marked decided
  */
-function weekdaysBetween(fromIso, toIso) {
-  const from = String(fromIso || '').slice(0, 10);
-  const to = String(toIso || '').slice(0, 10);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || from >= to) return 0;
-  let n = 0;
-  let d = new Date(`${from}T00:00:00Z`);
-  const end = new Date(`${to}T00:00:00Z`);
-  for (let i = 0; i < 400 && d < end; i++) {
-    d = new Date(d.getTime() + 86400000);
-    const w = d.getUTCDay();
-    if (w !== 0 && w !== 6) n++;
-  }
-  return n;
-}
-
-function parseStreakDays(item) {
-  if (Number.isFinite(Number(item && item.streak_days)) && Number(item.streak_days) > 0) {
-    return Number(item.streak_days);
-  }
-  const text = String((item && item.detail) || '');
-  const m = text.match(/連續\s*(\d+)(?:\s*\/\s*\d+)?\s*日/);
-  return m ? Number(m[1]) : null;
-}
-
-/** True if a previously decided covered_rule is STILL the same uninterrupted trigger (not cleared & re-triggered). */
-function isCoveredStillPersisting(item, coveredInfo, todayIso) {
+/**
+ * True if a previously decided rule (backend covered_rules or local decidedMap) is STILL the same
+ * uninterrupted trigger episode, using the backend's actual price-history trigger start date (triggered_at).
+ * Covers price lines, moving averages, and drawdowns without fragile weekday/holiday guessing.
+ */
+function isCoveredStillPersisting(item, coveredInfo) {
   if (!coveredInfo) return false;
   if (coveredInfo.cleared === true) return false;
-  const decidedDate = String(coveredInfo.date || coveredInfo.decided_at || '').slice(0, 10);
-  const triggeredAt = String((item && item.triggered_at) || '').slice(0, 10);
-  if (triggeredAt && decidedDate && triggeredAt > decidedDate) return false;
-  const streak = parseStreakDays(item);
-  if (streak != null && decidedDate && decidedDate < todayIso) {
-    const biz = weekdaysBetween(decidedDate, todayIso);
-    // If streak length is <= weekdays elapsed since decision, the condition cleared after the decision and later re-triggered.
-    if (biz > 0 && streak <= biz) return false;
+  const baseline = String(
+    coveredInfo.covered_triggered_at || coveredInfo.triggered_at || coveredInfo.date || coveredInfo.decided_at || ''
+  ).slice(0, 10);
+  const triggeredAt = String((item && (item.triggered_at || item.breach_start)) || '').slice(0, 10);
+  if (triggeredAt && baseline) {
+    // If the unbroken trigger run started strictly after the decision/baseline date, the condition cleared and later re-triggered.
+    return triggeredAt <= baseline;
   }
   return true;
 }
@@ -293,9 +272,13 @@ export function classifyV3Decisions(liveItems, decisionState, decidedMap = {}, t
   for (const it of liveItems || []) {
     if (it.kind === 'stale_quote') continue;
     const ref = String(it.ref || it.title || '');
-    if (decidedMap[ref]) continue;
+    const localRec = decidedMap[ref];
+    if (localRec && isCoveredStillPersisting(it, localRec)) {
+      coveredLive.push({ ...it, coveredInfo: localRec });
+      continue;
+    }
 
-    if (covered[ref] && isCoveredStillPersisting(it, covered[ref], todayIso)) {
+    if (covered[ref] && isCoveredStillPersisting(it, covered[ref])) {
       coveredLive.push({ ...it, coveredInfo: covered[ref] });
       continue;
     }
@@ -307,7 +290,7 @@ export function classifyV3Decisions(liveItems, decisionState, decidedMap = {}, t
       const ruleId = ref.split(':')[1] || '';
       const isDrawdown = detail.includes('自高點') || /^dd\d+/i.test(ruleId);
       const isStaleRule = ruleId === 'stale' || detail.includes('報價日');
-      const retriggered = !!covered[ref];
+      const retriggered = !!(covered[ref] || localRec);
       const shouldBePending = !isStaleRule && (!isDrawdown || isAddEligibleDrawdown(it, options));
 
       if (shouldBePending) {
