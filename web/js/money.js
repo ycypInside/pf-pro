@@ -204,7 +204,7 @@ export function buildTrade(input) {
 }
 
 export function tradeEconomics({ side, quantity, price, fee = 0, tax = 0, accrued = 0, fxRate = 1 }) {
-  const gross = round4(round4(quantity) * round4(price));
+  const gross = side === 'cost_adjust' ? round4(price) : round4(round4(quantity) * round4(price));
   const costs = round4(fee || 0) + round4(tax || 0);
   let net;
   if (side === 'buy' || side === 'dividend_reinvest') net = round4(-(gross + costs));

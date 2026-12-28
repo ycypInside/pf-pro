@@ -251,3 +251,21 @@ test('period bounds and a TWD-adjusted benchmark', () => {
   const localOnly = pfBenchmarkReturn(levels, '2026-01-01', '2026-02-28', null);
   close(localOnly.twd, 0.1);
 });
+
+test('cost_adjust adjusts cost basis without changing share count, realized P&L, or historical qty', () => {
+  const trades = [
+    { id: 'T1', date: '2026-10-13', account_id: 'A', asset_id: 'ETF', side: 'transfer_in', quantity: 10000, gross: 47400, fee: 0, tax: 0, fx: 1 },
+    { id: 'T2', date: '2026-12-27', account_id: 'A', asset_id: 'ETF', side: 'cost_adjust', quantity: 0, gross: -13465, fee: 0, tax: 0, fx: 1 },
+  ];
+  const dec26 = pfReplay(trades.filter((t) => t.date <= '2026-12-26')).books['A|ETF'];
+  assert.equal(dec26.qty, 10000);
+  assert.equal(dec26.costTwd, 47400);
+  const full = pfReplay(trades).books['A|ETF'];
+  assert.equal(full.qty, 10000);
+  assert.equal(full.cost, 33935);
+  assert.equal(full.costTwd, 33935);
+  assert.equal(full.realizedTotal, 0);
+  const u = pfUnrealized(full, 37.12, 1);
+  assert.equal(u.avg_cost, 3.3935);
+  assert.equal(u.total, 337265);
+});

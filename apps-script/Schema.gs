@@ -237,7 +237,8 @@ var ENUMS = {
     "loan_repay_principal",
     "loan_interest",
     "adjustment",
-    "opening"
+    "opening",
+    "cost_adjust"
   ],
   "fx_source": [
     "actual",

@@ -119,6 +119,11 @@ function pfApplyTrade(books, events, t) {
     return;
   }
 
+  if (side === 'cost_adjust') {
+    b.cost = pfRound4(b.cost + gross);
+    b.costTwd = pfRound4(b.costTwd + gross * fx);
+    return { realizedPrice: 0, realizedFx: 0, realizedTotal: 0 };
+  }
   if (side === 'split') {
     b.qty = pfRound4(b.qty + q);
     if (fee || tax) {

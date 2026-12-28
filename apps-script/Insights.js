@@ -382,7 +382,22 @@ function advicePayload_() {
   if (stale.length) add('warn', '有 ' + stale.length + ' 檔價格過期', stale.map(function (x) { return x.name + '（' + x.price_date + '，上限 ' + x.limit + ' 天）'; }).join('、') + '。請補上最新淨值或報價，配置與損益才準確。', 'stale');
   // Debt
   var liab = bal.net_worth.total_liabilities_twd;
-  if (liab > 0 && cashW) add('info', '信貸與現金', '負債約 NT$' + Math.round(liab).toLocaleString() + '，現金約 NT$' + Math.round(cashW.actual_twd).toLocaleString() + '。如果信貸利率高於定存或預期報酬，可以考慮提前償還一部分。', 'debt');
+  var totalCash = brake && brake.cash_twd != null ? brake.cash_twd : (bal.net_worth.cash_twd + (bal.net_worth.investments_cash_twd || 0));
+  var floorTwd = brake && brake.floor_twd != null ? brake.floor_twd : 548000;
+  var deployableCash = Math.max(0, round2_(totalCash - floorTwd));
+  var recv = bal.net_worth.receivables_twd || 0;
+  var loanTwd = 0, cardNet = 0;
+  (bal.balances || []).forEach(function (b) {
+    if (b.type === 'loan') loanTwd += Math.abs(Number(b.balance_twd) || 0);
+    else if (b.type === 'credit_card') cardNet += Number(b.balance_twd) || 0;
+  });
+  var cardTwd = cardNet < 0 ? Math.abs(cardNet) : 0;
+  var liabParts = [];
+  if (loanTwd > 0) liabParts.push('富邦信貸 NT$' + Math.round(loanTwd).toLocaleString() + '（2.41%）');
+  if (cardTwd > 0) liabParts.push('信用卡負債約 NT$' + Math.round(cardTwd).toLocaleString());
+  var liabDetail = liabParts.length ? '（其中' + liabParts.join('、') + '）' : '';
+  var recvNote = recv > 0 ? '（不含應收約 NT$' + Math.round(recv).toLocaleString() + '；含應收配置口徑為 NT$' + Math.round(cashW.actual_twd).toLocaleString() + '）' : '';
+  if (liab > 0 && cashW) add('info', '信貸與現金', '總負債約 NT$' + Math.round(liab).toLocaleString() + liabDetail + '；總現金約 NT$' + Math.round(totalCash).toLocaleString() + '，扣除現金底線 NT$' + Math.round(floorTwd).toLocaleString() + ' 後，超過底線可用於加碼的現金約 NT$' + Math.round(deployableCash).toLocaleString() + recvNote + '。依既定規則：富邦信貸不提前還款，保留現金彈性並依現金底線與子彈池規則運用。', 'debt');
   // Drawdowns / technicals on holdings via quotes
   try {
     var q = quotesPayload_().quotes;
