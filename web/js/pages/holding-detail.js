@@ -4,7 +4,7 @@ import { h, mount } from '../dom.js';
 import { formatMoney, formatPct, formatTwd } from '../format.js';
 import { renderMarkdown } from '../markdown.js';
 import { taipeiMonth } from '../money.js';
-import { drawPriceChart } from '../price-chart.js';
+import { paintChart } from '../price-chart.js';
 import { buildV3Holdings, extractReportSummary, formatShortDate, loadDecidedMap } from '../v3-helpers.js';
 
 export async function renderHoldingDetail(main, ctx) {
@@ -97,7 +97,7 @@ export async function renderHoldingDetail(main, ctx) {
     if (chartR && chartR.ok && chartR.data && Array.isArray(chartR.data.rows) && chartR.data.rows.length > 1) {
       const canvas = h('canvas', { class: 'v3-chart-canvas', width: '360', height: '200' });
       chartCard.append(canvas, h('p', { class: 'hint' }, '含收盤價、20日線、60日線與有效出場線（若有）。'));
-      drawPriceChart(canvas, chartR.data);
+      paintChart(canvas, chartR.data);
     } else {
       chartCard.append(h('p', { class: 'muted' }, '此標的暫無走勢圖資料（不影響上方持倉與條件顯示）。'));
     }
