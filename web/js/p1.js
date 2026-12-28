@@ -1,3 +1,4 @@
+import { displaySymbol } from './v3-helpers.js';
 /** Plan, DCA, alerts, and holding-card helpers. Pure; no DOM. */
 
 import { daysBetween, isYes } from './money.js';
@@ -228,7 +229,7 @@ export function cardViews(cards, quotes, alerts) {
       || alert.name === card.name);
     return {
       name: card.name || card.card_key || id,
-      symbol: quote.symbol || id,
+      symbol: displaySymbol(id, quote.symbol),
       price: Number.isFinite(price) ? price : null,
       currency: quote.currency || 'TWD',
       stale: isYes(quote.is_stale),

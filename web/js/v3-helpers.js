@@ -1,4 +1,4 @@
-/** Pure helpers for PF PRO v3 mobile UI: leading-zero codes, cost handling, decision classification, weekly NW delta, 4-tier holding sort. */
+/** Pure helpers for PF PRO v3 mobile UI: leading-zero codes, cost handling, backend decision-state classification, weekly NW delta, 4-tier holding sort. */
 
 const DECIDED_KEY = 'pfpro.v3.decided';
 
@@ -60,10 +60,15 @@ export function loadDecidedMap() {
   }
 }
 
-export function markDecidedLocal(ref, note = '已標記處理') {
+export function markDecidedLocal(ref, holding = '', choice = '已標記處理') {
   try {
     const map = loadDecidedMap();
-    map[String(ref)] = { at: new Date().toISOString().slice(0, 10), note };
+    map[String(ref)] = {
+      id: String(ref),
+      date: new Date().toISOString().slice(0, 10),
+      holding: String(holding || ref),
+      decision: String(choice || '已標記處理'),
+    };
     localStorage.setItem(DECIDED_KEY, JSON.stringify(map));
     return map;
   } catch {
@@ -95,51 +100,164 @@ export function formatWan(twd) {
   return `${(n / 10000).toFixed(1)} 萬`;
 }
 
-/**
- * Classify live decision items into:
- * - urgent: freshly triggered price-line exits (consecutive_days <= confirm_days + 5), deduplicated to 1 per card
- * - ongoing: long-standing breaches, drawdown reviews (dd_from_peak), cash brake, stale reminders (all preserved in collapsed drawer)
- * - decided: items locally marked as handled by the user
- */
-export function classifyV3Decisions(items, decidedMap = {}) {
-  const urgent = [];
-  const ongoing = [];
-  const decided = [];
-  const seenUrgentCards = new Set();
+/** Parse private decision state stored in authenticated Settings (key: v3_decision_state). */
+export function parseDecisionState(settings) {
+  const empty = { pending: [], watch: [], later: [], decided: [], covered_rules: {} };
+  if (!settings) return empty;
+  const raw = settings.v3_decision_state;
+  if (!raw) return empty;
+  try {
+    const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    if (!parsed || typeof parsed !== 'object') return empty;
+    return {
+      pending: Array.isArray(parsed.pending) ? parsed.pending : [],
+      watch: Array.isArray(parsed.watch) ? parsed.watch : [],
+      later: Array.isArray(parsed.later) ? parsed.later : [],
+      decided: Array.isArray(parsed.decided) ? parsed.decided : [],
+      covered_rules: parsed.covered_rules && typeof parsed.covered_rules === 'object' ? parsed.covered_rules : {},
+    };
+  } catch {
+    return empty;
+  }
+}
 
-  for (const it of items || []) {
+/**
+ * Classify decisions using private backend decision state + live alerts (no consecutive-day heuristic):
+ * - pending:
+ *     1) Active items in decisionState.pending (not yet decided locally)
+ *     2) Reviews in decisionState.later whose date <= todayIso (now due)
+ *     3) Any NEW or DIFFERENT live price-line exit_line alert whose rule_key is NOT in covered_rules and NOT decided locally
+ * - watch: decisionState.watch (or watch_reentry holding cards as fallback)
+ * - later: decisionState.later with date > todayIso
+ * - decided: locally decided items + decisionState.decided (plus covered live alerts stay out of pending)
+ * - ongoing: all other live alerts NOT in covered_rules and NOT in pending (e.g. drawdown reviews, cash brake, stale) — kept accessible in collapsed section and NEVER marked decided
+ */
+export function classifyV3Decisions(liveItems, decisionState, decidedMap = {}, todayIso = new Date().toISOString().slice(0, 10)) {
+  const ds = decisionState || { pending: [], watch: [], later: [], decided: [], covered_rules: {} };
+  const covered = ds.covered_rules || {};
+
+  const pending = [];
+  const later = [];
+  const ongoing = [];
+  const coveredLive = [];
+  const decided = [];
+  const seenPendingCards = new Set();
+
+  // 1. Local decisions first (most recent)
+  for (const [ref, rec] of Object.entries(decidedMap || {})) {
+    decided.push({
+      id: ref,
+      date: (rec && rec.date) || todayIso,
+      holding: (rec && rec.holding) || ref,
+      decision: (rec && (rec.decision || rec.note)) || '已處理',
+      local: true,
+    });
+  }
+  // 2. Backend historical decided records
+  for (const rec of ds.decided || []) {
+    decided.push({
+      id: rec.id || `${rec.date}|${rec.holding}`,
+      date: rec.date || '',
+      holding: rec.holding || '',
+      decision: rec.decision || '',
+      local: false,
+    });
+  }
+
+  // 3. Explicit pending items from private backend state
+  for (const item of ds.pending || []) {
+    const id = String(item.id || item.shortTitle || item.holding || '');
+    if (decidedMap[id]) continue;
+    pending.push({
+      id,
+      code: item.code || '',
+      holding: item.holding || '',
+      shortTitle: item.shortTitle || item.holding || '',
+      deadline: item.deadline || '待決定',
+      urgency: item.urgency || 'high',
+      sentence: item.sentence || '',
+      actions: Array.isArray(item.actions) && item.actions.length ? item.actions : ['標記已處理'],
+      source: item.source || '',
+      kind: 'curated',
+    });
+    if (item.code) seenPendingCards.add(String(item.code));
+  }
+
+  // 4. Scheduled reviews: due (date <= today) -> pending; future (date > today) -> later
+  for (const rev of ds.later || []) {
+    const id = `review-${rev.date}-${rev.title}`;
+    if (rev.date && rev.date <= todayIso) {
+      if (!decidedMap[id]) {
+        pending.push({
+          id,
+          code: '',
+          holding: rev.title || '到期檢討',
+          shortTitle: rev.title || '到期檢討',
+          deadline: '已到期',
+          urgency: 'high',
+          sentence: rev.detail || '',
+          actions: ['標記已檢討'],
+          source: '排定檢討',
+          kind: 'due_review',
+        });
+      }
+    } else {
+      later.push(rev);
+    }
+  }
+
+  // 5. Live API alerts: covered_rules -> never re-ask; new/different price-line trigger -> pending; drawdown/brake/stale -> ongoing (never marked decided)
+  for (const it of liveItems || []) {
     if (it.kind === 'stale_quote') continue;
     const ref = String(it.ref || it.title || '');
-    if (decidedMap[ref]) {
-      decided.push(it);
+    if (decidedMap[ref]) continue;
+
+    if (covered[ref]) {
+      coveredLive.push({ ...it, coveredInfo: covered[ref] });
       continue;
     }
+
     if (it.kind === 'exit_line') {
       const detail = String(it.detail || '');
       const cardKey = ref.split(':')[0] || it.title;
       const ruleId = ref.split(':')[1] || '';
-      const dayMatch = detail.match(/連續\s*(\d+)\s*\/\s*(\d+)\s*日/);
       const isDrawdown = detail.includes('自高點') || /^dd\d+/i.test(ruleId);
       const isStaleRule = ruleId === 'stale' || detail.includes('報價日');
 
-      if (!isDrawdown && !isStaleRule && dayMatch) {
-        const consec = Number(dayMatch[1]);
-        const confirm = Number(dayMatch[2]);
-        if (consec <= confirm + 5 && !seenUrgentCards.has(cardKey)) {
-          seenUrgentCards.add(cardKey);
-          urgent.push({ ...it, badge: it.level === 'red' ? '近期觸發' : '留意確認' });
-          continue;
-        }
+      if (!isDrawdown && !isStaleRule && !seenPendingCards.has(cardKey)) {
+        seenPendingCards.add(cardKey);
+        pending.push({
+          id: ref,
+          code: cardKey,
+          holding: it.title || cardKey,
+          shortTitle: it.title || ref,
+          deadline: it.level === 'red' ? '新觸發' : '留意條件',
+          urgency: it.level === 'red' ? 'high' : 'normal',
+          sentence: detail || '請檢視最新價格與出場條件。',
+          actions: ['標記已處理'],
+          source: '即時規則觸發',
+          kind: 'live_trigger',
+          assetRef: cardKey,
+        });
+        continue;
       }
       ongoing.push(it);
       continue;
     }
+
     if (it.kind === 'dca_paused') {
       ongoing.push(it);
     }
   }
 
-  return { urgent, ongoing, decided };
+  return {
+    pending,
+    watch: Array.isArray(ds.watch) ? ds.watch : [],
+    later,
+    decided,
+    coveredLive,
+    ongoing,
+  };
 }
 
 /**
@@ -241,7 +359,7 @@ export function summarizePriceDates(rows) {
 }
 
 /** Merge holdings, cards, and alerts into v3 display rows with 4-tier exit-proximity sort. */
-export function buildV3Holdings(holdings, cards, alerts, decidedMap = {}) {
+export function buildV3Holdings(holdings, cards, alerts, decidedMap = {}, coveredRules = {}) {
   const cardByAsset = new Map();
   const watchItems = [];
   const soldItems = [];
@@ -324,7 +442,7 @@ export function buildV3Holdings(holdings, cards, alerts, decidedMap = {}) {
     let allDecided = rowAlerts.length > 0;
 
     for (const a of rowAlerts) {
-      if (!decidedMap[a.rule_key]) allDecided = false;
+      if (!decidedMap[a.rule_key] && !coveredRules[a.rule_key]) allDecided = false;
       hasTriggered = true;
     }
 
@@ -359,7 +477,7 @@ export function buildV3Holdings(holdings, cards, alerts, decidedMap = {}) {
     } else if (bestDist !== null && bestDist < 0) {
       tier = 2;
       tone = 'decided';
-      statusLabel = `已跌破 ${(bestDist * 100).toFixed(1)}%（已檢視）`;
+      statusLabel = `已跌破 ${(bestDist * 100).toFixed(1)}%（已決定續抱）`;
     } else if (card && card.note) {
       statusLabel = '基本面條件';
     }
