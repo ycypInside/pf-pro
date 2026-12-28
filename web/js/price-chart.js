@@ -9,6 +9,7 @@ const GRID = '#e4d8c6';
 const INK = '#667069';
 
 function finite(value) {
+  if (value === null || value === undefined || value === '') return null;
   const n = Number(value);
   return Number.isFinite(n) ? n : null;
 }

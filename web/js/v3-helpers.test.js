@@ -162,3 +162,35 @@ test('extractReportSummary picks up to 3 bullets', () => {
   const bullets = extractReportSummary('# 標題\n- 第一點結論摘要\n- 第二點風險提示\n- 第三點觀察指標\n- 第四點略過');
   assert.equal(bullets.length, 3);
 });
+
+test('buildV3Holdings reads backend unrealized_pl_twd for 006208/00881 and keeps 2317 missing cost', () => {
+  const { rows } = buildV3Holdings([
+    { asset_id: 'TW-006208', symbol: 6208, name: '富邦台50', quantity: 6964, avg_cost: 61.1422, cost_basis_twd: 425794, last_price: 199.9, market_value_twd: 1392103.6, unrealized_pl_twd: 966309.6 },
+    { asset_id: 'TW-00881', symbol: 881, name: '國泰台灣科技龍頭', quantity: 10000, avg_cost: 3.3935, cost_basis_twd: 33935, last_price: 37.12, market_value_twd: 371200, unrealized_pl_twd: 337265 },
+    { asset_id: 'TW-2317', symbol: 2317, name: '鴻海', quantity: 1000, avg_cost: 0, cost_basis_twd: 0, last_price: 223, market_value_twd: 223000, unrealized_pl_twd: 223000 },
+  ], [], [], {});
+  const r6208 = rows.find((r) => r.assetId === 'TW-006208');
+  const r881 = rows.find((r) => r.assetId === 'TW-00881');
+  const r2317 = rows.find((r) => r.assetId === 'TW-2317');
+  assert.equal(r6208.costKnown, true);
+  assert.equal(r6208.pnlTwd, 966309.6);
+  assert.ok(r6208.pnlPct > 2.2);
+  assert.equal(r881.costKnown, true);
+  assert.equal(r881.pnlTwd, 337265);
+  assert.equal(r2317.costKnown, false);
+  assert.equal(r2317.pnlTwd, null);
+});
+
+test('persistent_exception on AAL:fail suppresses future price retriggers while still surfacing manual fundamental alerts', () => {
+  const ds = parseDecisionState({
+    v3_decision_state: JSON.stringify({
+      manual_alerts: [{ id: 'aal-fcf', code: 'AAL', holding: '美國航空', shortTitle: '美國航空｜FY26 自由現金流轉負', sentence: '基本面失效條件觸發' }],
+      covered_rules: { 'AAL:fail': { date: '2026-12-11', persistent_exception: true } },
+    }),
+  });
+  const live = [{ kind: 'exit_line', type: 'close_below', level: 'amber', ref: 'AAL:fail', title: '美國航空：破線', detail: '收盤 12.1 / 線 12.55，連續 3/3 日', triggered_at: '2027-01-15', close_date: '2027-01-15', streak_days: 3 }];
+  const res = classifyV3Decisions(live, ds, {}, '2027-01-15');
+  assert.deepEqual(res.pending.map((p) => p.id), ['aal-fcf']);
+  assert.equal(res.pending[0].mergedTriggers.length, 0);
+  assert.equal(res.coveredLive.length, 1);
+});
