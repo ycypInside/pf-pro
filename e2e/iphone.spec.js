@@ -749,109 +749,14 @@ test('設定 connects and stays inside the iPhone width', async ({ page }) => {
   await fits(page, '設定');
 });
 
-test('總覽 shows net worth and quick entry', async ({ page }) => {
+test('總覽 shows v3 3-block Today home and net worth', async ({ page }) => {
   await page.goto('/#/overview');
-  await expect(page.getByText('今天要不要動手？')).toBeVisible();
-  await expect(page.locator('.today-verdict')).toHaveText('暫停定額');
-  await expect(page.locator('.banner.stale')).toContainText('資料不是今天');
-  await expect(page.locator('.banner.stale')).toContainText('2026-10-14 09:30');
-  await expect(page.locator('.banner.stale')).toContainText('Asia/Taipei');
-  await expect(page.locator('.paper-note')).toContainText('紙上倉');
-  await expect(page.locator('.paper-note')).toContainText('台積電');
-  await expect(page.locator('.today').getByRole('button', { name: /買進|賣出|下單/ })).toHaveCount(0);
-  const fold = await page.evaluate(() => {
-    const lights = document.querySelector('.lights');
-    const box = lights.getBoundingClientRect();
-    return { bottom: box.bottom, width: window.innerWidth, height: window.innerHeight };
-  });
-  if (fold.width === 390) expect(fold.bottom).toBeLessThanOrEqual(fold.height);
-  await page.getByRole('button', { name: '個股' }).click();
-  await expect(page.locator('.light-panel')).toContainText('不加碼線 15.0%');
-  await expect(page.locator('.light-panel')).toContainText('減碼線 20.0%');
-  await expect(page.locator('.light-panel')).toContainText('暫停加碼');
-  await expect(page.locator('.light-panel')).toContainText('建議分批減碼');
-  await expect(page.locator('.light-panel')).toContainText('紙上倉 台積電');
-  await expect(page.locator('.light-panel')).toContainText('財報前不交易');
-  await page.locator('.today-reasons a').first().click();
-  await expect(page.locator('#sec-cash')).toBeInViewport();
-  await expect(page).toHaveURL(/#\/overview/);
-  await expect(page.getByText('淨資產 · 台幣')).toBeVisible();
+  await expect(page.getByRole('heading', { name: '1. 今天需要你決定的事' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '2. 淨資產與上週變化' })).toBeVisible();
   await expect(page.getByText('NT$98,765,432.10')).toBeVisible();
-  await expect(page.getByRole('button', { name: '記支出' })).toBeVisible();
-  await expect(page.getByRole('button', { name: '記收入' })).toBeVisible();
-  await expect(page.getByRole('button', { name: '轉帳' })).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'AI 專家建議' })).toBeVisible();
-  await expect(page.getByText('不構成投資建議')).toBeVisible();
-  await expect(page.getByRole('heading', { name: '待您決定' })).toBeVisible();
-  await expect(page.locator('.decision-exit_line')).toContainText('元大台灣50：檢視部位');
-  await expect(page.locator('.decision-dca_paused')).toContainText('現金煞車：暫停定額');
-  await expect(page.locator('.decision-stale_quote')).toContainText('和碩 報價過期');
-  await expect(page.getByText('今天無事')).toHaveCount(0);
-  await expect(page.locator('section', { has: page.getByRole('heading', { name: '待您決定' }) })).toContainText('不是操作單');
-  await expect(page.getByText('總淨值較前一日 −NT$12,345.60（−0.01%） 2026-10-13 → 2026-10-14')).toBeVisible();
-  await expect(page.getByText('價格 2026-08-01–2026-10-14').first()).toBeVisible();
-  await expect(page.getByText('匯率 32.15 · 2026-10-14 09:30 · BOT').first()).toBeVisible();
-  await expect(page.getByText('有淨值或匯率超過 2 天').first()).toBeVisible();
-  await expect(page.getByText('路徑 D 1,402萬 → 第一年 1,654萬')).toBeVisible();
-  await expect(page.getByText('完成 39%')).toBeVisible();
-  await expect(page.getByRole('heading', { name: '檢討提醒' })).toBeVisible();
-  await expect(page.getByText('不是操作單')).toHaveCount(2);
-  await expect(page.locator('article.alert-red')).toContainText('檢視部位');
-  await expect(page.locator('article.alert-red')).toContainText('以 2026-10-13 收盤判定');
-  await expect(page.locator('article.alert-amber', { hasText: '只做紀錄' })).toBeVisible();
-  await expect(page.locator('article.alert-watch')).toContainText('再看一天');
-  await expect(page.locator('article.alert-upcoming')).toContainText('日期將到');
-  await expect(page.locator('article.alert-info')).toContainText('例行檢視');
-  await expect(page.getByText('現金緩衝')).toBeVisible();
-  await expect(page.locator('.banner.err', { hasText: '價格過期' })).toBeVisible();
-  await expect(page.locator('.banner.err', { hasText: '暫停定額' })).toBeVisible();
-  await expect(page.getByRole('button', { name: /和碩/ }).getByText('估', { exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: /聯發科/ }).getByText('盤中', { exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: /聯發科/ }).getByText('價格 2026-10-14')).toBeVisible();
-  await expect(page.getByRole('button', { name: /公司債/ }).getByText('待手動', { exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: /公司債/ }).getByText('最後淨值 2026-09-01')).toBeVisible();
-  await expect(page.getByRole('button', { name: /公司債/ }).locator('.estimate').first()).toBeVisible();
-  await expect(page.getByRole('button', { name: /元大台灣50/ }).getByText('盤中')).toHaveCount(0);
-  await expect(page.getByRole('button', { name: /元大台灣50/ }).getByText('待手動')).toHaveCount(0);
-  await expect(page.getByRole('button', { name: /和碩/ }).getByText('過期', { exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: /和碩/ }).getByText('價格 2026-08-01 · 上限 7 天')).toBeVisible();
-  await expect(page.getByRole('button', { name: /元大台灣50/ }).getByText('過期', { exact: true })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: /元大台灣50/ }).locator('.estimate')).toHaveCount(0);
-  await expect(page.getByRole('button', { name: /和碩/ }).locator('.estimate').first()).toContainText('估');
-  await expect(page.getByText('雇主持股')).toHaveCount(0);
-  await expect(page.getByRole('button', { name: /和碩/ })).toBeVisible();
-  await expect(page.getByText('玉山集團')).toHaveCount(0);
-  await page.getByRole('button', { name: /^▸ 玉山銀行/ }).click();
-  await expect(page.getByRole('article').getByText('玉山銀行台幣活存')).toBeVisible();
-  await page.getByRole('button', { name: /元大台灣50/ }).click();
-  const sheet = page.getByRole('dialog');
-  await expect(sheet.getByText('價格來源：已儲存淨值')).toBeVisible();
-  await expect(sheet.getByRole('heading', { name: 'Levels' })).toBeVisible();
-  await expect(sheet.getByText('目前位於支撐 170.00 與壓力 184.00 之間，站上 MA20')).toBeVisible();
-  await expect(sheet.getByText('近期高點，接近時可考慮分批獲利、有效突破則可能轉為支撐')).toBeVisible();
-  await expect(sheet.getByText('186.00')).toBeVisible();
-  await expect(sheet.getByText('現價')).toBeVisible();
-  await expect(sheet.getByText('技術指標僅供參考，不構成投資建議')).toBeVisible();
-  await expect(sheet.getByRole('heading', { name: '持股卡' })).toBeVisible();
-  await expect(sheet.getByText('回到這條線時檢視部位')).toBeVisible();
-  await expect(sheet.getByText('規則價位')).toBeVisible();
-  await expect(sheet.getByText('不是操作單')).toBeVisible();
-  const sheetOverflow = await sheet.evaluate((node) => node.scrollWidth - node.clientWidth);
-  expect(sheetOverflow).toBeLessThanOrEqual(1);
-  await page.getByRole('button', { name: 'K 線' }).click();
-  await page.getByRole('button', { name: '關閉' }).click();
-  await page.getByRole('button', { name: /和碩/ }).click();
-  const pegatron = page.getByRole('dialog');
-  await expect(pegatron.getByText('目前位於支撐 170.00 與壓力 184.00 之間，價格高於 MA20')).toBeVisible();
-  await expect(pegatron.getByText('獲利')).toHaveCount(0);
-  await expect(pegatron.getByText('停損')).toHaveCount(0);
-  await expect(pegatron.getByText('布局')).toHaveCount(0);
-  await expect(pegatron.getByText('只記錄價位')).toBeVisible();
-  await expect(pegatron.getByText('不是操作單')).toBeVisible();
-  await expect(pegatron.getByText('null', { exact: true })).toHaveCount(0);
-  await page.getByRole('button', { name: '關閉' }).click();
-  await expect(page.getByRole('dialog')).toHaveCount(0);
-  await fits(page, '總覽');
+  await expect(page.getByRole('heading', { name: '3. 持股（最接近出場條件排前面）' })).toBeVisible();
+  await expect(page.getByText('0050')).toBeVisible();
+  await fits(page, '今天');
 });
 
 test('記帳 posts the token on the query string', async ({ page }) => {
@@ -904,7 +809,7 @@ test('配置 shows weights', async ({ page }) => {
 });
 
 test('計畫 shows both tracks, gaps, and the DCA card', async ({ page }) => {
-  await page.goto('/#/plan');
+  await page.goto('/#/plan?tab=plan');
   await expect(page.getByRole('img', { name: '計畫與實際淨值' })).toBeVisible();
   await expect(page.getByText(/路徑 D 自 1,402萬/)).toBeVisible();
   await expect(page.getByText('價格 2026-08-01–2026-10-14')).toBeVisible();
@@ -943,7 +848,7 @@ test('nav matches the column at 1280 and 375', async ({ page }) => {
   for (const width of [1280, 375]) {
     await page.setViewportSize({ width, height: 800 });
     await page.goto('/#/overview');
-    await expect(page.getByRole('heading', { level: 1, name: '總覽' })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: '今天' })).toBeVisible();
     const box = await page.evaluate(async (labels) => {
       const app = document.querySelector('.app').getBoundingClientRect();
       const nav = document.querySelector('.nav');
@@ -1005,9 +910,8 @@ test('待您決定 shows 今天無事 when the count is zero', async ({ page }) 
   };
   try {
     await page.goto('/#/overview');
-    await expect(page.getByText('今天無事')).toBeVisible();
-    await expect(page.getByText('不是操作單').first()).toBeVisible();
-    await expect(page.getByText('總淨值較前一日 —（—）')).toBeVisible();
+    await expect(page.getByText('今天無需動手')).toBeVisible();
+    await expect(page.getByText('較前期：尚無前期快照')).toBeVisible();
   } finally {
     gets.decisions = saved;
   }
