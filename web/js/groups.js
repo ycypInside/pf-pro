@@ -1,3 +1,4 @@
+import { displaySymbol } from './v3-helpers.js';
 /** Account groups, holdings join, and the open/closed state stored on this browser. */
 
 import { isEstimate } from './valuation.js';
@@ -203,7 +204,7 @@ export function joinHoldings(holdings, quotes) {
       asset_id: row.asset_id,
       account_id: row.account_id,
       name: row.name || row.symbol || row.asset_id,
-      symbol: row.symbol || '',
+      symbol: displaySymbol(row.asset_id, row.symbol),
       asset_class: row.asset_class || 'other',
       currency: row.currency || '',
       quantity: row.quantity,

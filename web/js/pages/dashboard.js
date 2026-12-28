@@ -13,6 +13,7 @@ import {
   formatWan,
   loadDecidedMap,
   markDecidedLocal,
+  parseDecisionState,
   summarizePriceDates,
   unmarkDecidedLocal,
 } from '../v3-helpers.js';
@@ -30,16 +31,18 @@ export async function renderDashboard(main, ctx) {
   let latestCards = [];
   let latestDca = [];
   let latestPerfSeries = [];
+  let latestSettings = null;
   let holdingFilter = 'all';
 
   if (latestView) paint();
   else main.append(h('p', { class: 'muted' }, '讀取中…'));
 
-  const [loaded, cardsR, dcaR, perfR] = await Promise.all([
+  const [loaded, cardsR, dcaR, perfR, settingsR] = await Promise.all([
     fetchOverview(month, tryGet, { token }),
     tryGet('holding_cards'),
     tryGet('dca'),
     tryGet('performance', { period: '1M' }).catch(() => ({ ok: false })),
+    tryGet('settings').catch(() => ({ ok: false })),
   ]);
   if (!ctx.alive()) return;
   latestView = loaded;
@@ -47,6 +50,7 @@ export async function renderDashboard(main, ctx) {
   latestCards = cardsR.ok ? (cardsR.data.cards || []) : [];
   latestDca = dcaR.ok ? (dcaR.data.items || []) : [];
   latestPerfSeries = perfR && perfR.ok ? (perfR.data.series || []) : [];
+  latestSettings = settingsR && settingsR.ok ? (settingsR.data.settings || null) : null;
   paint();
 
   function paint() {
@@ -63,64 +67,83 @@ export async function renderDashboard(main, ctx) {
     }
 
     const decidedMap = loadDecidedMap();
+    const decisionState = parseDecisionState(latestSettings);
     const holdings = holdingsR && holdingsR.ok ? (holdingsR.data.holdings || []) : [];
     const alerts = alertsR && alertsR.ok ? (alertsR.data.alerts || []) : [];
     const decData = decisionsR && decisionsR.ok ? decisionsR.data : {};
-
-    const { rows, watchItems, soldItems } = buildV3Holdings(holdings, latestCards, alerts, decidedMap);
-    const { urgent, ongoing, decided } = classifyV3Decisions(decData.items || [], decidedMap);
-
-    // Collect future scheduled review dates (e.g. quarterly reviews, scheduled check-ins)
     const todayIso = new Date().toISOString().slice(0, 10);
-    const futureReviews = [];
-    const seenFuture = new Set();
-    for (const c of latestCards) {
-      if (c.status && c.status !== 'active') continue;
-      for (const r of c.rules || []) {
-        if (r.status === 'active' && r.type === 'date_reached' && r.date && r.date > todayIso) {
-          const key = `${r.date}|${r.action}`;
-          if (seenFuture.has(key)) continue;
-          seenFuture.add(key);
-          futureReviews.push({ date: r.date, name: c.name, action: r.action || '排定檢討' });
+
+    const { rows, watchItems: cardWatchItems, soldItems } = buildV3Holdings(
+      holdings, latestCards, alerts, decidedMap, decisionState.covered_rules,
+    );
+    const classified = classifyV3Decisions(decData.items || [], decisionState, decidedMap, todayIso);
+    const watchList = classified.watch.length
+      ? classified.watch
+      : cardWatchItems.map((w) => ({ id: w.key, holding: `${w.name} ${w.key}`, shortTitle: `${w.name} ${w.key}｜${w.note}`, sentence: w.note, timeLabel: '' }));
+
+    // Fallback future reviews from holding_cards if backend state has none
+    let laterList = classified.later;
+    if (!laterList.length) {
+      const seen = new Set();
+      laterList = [];
+      for (const c of latestCards) {
+        if (c.status && c.status !== 'active') continue;
+        for (const r of c.rules || []) {
+          if (r.status === 'active' && r.type === 'date_reached' && r.date && r.date > todayIso) {
+            const k = `${r.date}|${r.action}`;
+            if (seen.has(k)) continue;
+            seen.add(k);
+            laterList.push({ date: r.date, label: `${formatShortDate(r.date)} 到期`, title: c.name, detail: r.action || '排定檢討' });
+          }
         }
       }
+      laterList.sort((a, b) => String(a.date).localeCompare(String(b.date)));
     }
-    futureReviews.sort((a, b) => a.date.localeCompare(b.date));
 
-    // === BLOCK 1: 1. 今天需要你決定的事 (compact 1-line rows so Net Worth stays on first 393x852 screen!) ===
-    const collapsedCount = futureReviews.length + ongoing.length + decided.length;
+    // === BLOCK 1: 1. 今天需要你決定的事 ===
+    const collapsedHasAny = laterList.length || classified.decided.length || classified.ongoing.length;
     const block1 = h('section', { class: 'v3-section' },
       h('h2', { class: 'v3-section-h' }, '1. 今天需要你決定的事'),
       h('div', { class: 'v3-dec-list' },
-        urgent.length
-          ? urgent.map((it) => decisionRow(it, false))
+        classified.pending.length
+          ? classified.pending.map((it) => pendingRow(it))
           : [h('div', { class: 'v3-calm-row' },
             h('span', { class: 'v3-check-badge', 'aria-hidden': 'true' }, '✓'),
             h('span', {}, '今天無需動手，照原計畫持有即可。'))],
-        ...watchItems.map((w) => h('details', { class: 'v3-dec-item v3-watch-item' },
+        ...watchList.map((w) => h('details', { class: 'v3-dec-item v3-watch-item' },
           h('summary', { class: 'v3-dec-summary' },
             h('span', { class: 'v3-tag-watch' }, '觀察'),
-            h('span', { class: 'v3-dec-title' }, `${w.name} ${w.key} ｜ ${w.note}`),
+            h('span', { class: 'v3-dec-title' }, w.shortTitle || w.holding),
             h('span', { class: 'v3-chev', 'aria-hidden': 'true' }, '▾')),
           h('div', { class: 'v3-dec-body' },
-            h('p', {}, w.note || '未持有，持續觀察再進場條件。'))))),
-      collapsedCount ? h('details', { class: 'v3-later-bar' },
+            h('p', {}, w.sentence || '未持有，持續觀察再進場條件。'),
+            w.timeLabel ? h('p', { class: 'hint' }, w.timeLabel) : null)))),
+      collapsedHasAny ? h('details', { class: 'v3-later-bar' },
         h('summary', { class: 'v3-later-summary' },
-          h('span', {}, `尚未到期的檢討（${futureReviews.length}）、持續追蹤提醒（${ongoing.length}）與已處理（${decided.length}）`),
+          h('span', {}, `尚未到期的檢討（${laterList.length}）、已決定紀錄（${classified.decided.length}）${classified.ongoing.length ? `與持續追蹤（${classified.ongoing.length}）` : ''}`),
           h('span', { class: 'v3-later-cta' }, '展開')),
         h('div', { class: 'v3-later-body' },
-          futureReviews.length ? h('div', { class: 'v3-sub-group' },
+          laterList.length ? h('div', { class: 'v3-sub-group' },
             h('p', { class: 'v3-subhead' }, '尚未到期的檢討排程'),
-            h('ul', { class: 'v3-mini-list' }, futureReviews.slice(0, 8).map((f) =>
-              h('li', {}, `${formatShortDate(f.date)} · ${f.name}：${f.action}`)))) : null,
-          ongoing.length ? h('div', { class: 'v3-sub-group' },
-            h('p', { class: 'v3-subhead' }, `持續追蹤中的既有提醒（${ongoing.length}）`),
-            h('div', { class: 'v3-dec-list' }, ongoing.map((it) => decisionRow(it, false)))) : null,
-          decided.length ? h('div', { class: 'v3-sub-group' },
-            h('p', { class: 'v3-subhead' }, `已標記處理紀錄（${decided.length}）`),
-            h('div', { class: 'v3-dec-list' }, decided.map((it) => decisionRow(it, true)))) : null)) : null);
+            h('ul', { class: 'v3-mini-list' }, laterList.map((f) =>
+              h('li', {}, h('strong', {}, `${f.label || formatShortDate(f.date)} · ${f.title}`), f.detail ? `： ${f.detail}` : '')))) : null,
+          classified.decided.length ? h('div', { class: 'v3-sub-group' },
+            h('p', { class: 'v3-subhead' }, `已決定紀錄（不再重複詢問，${classified.decided.length}）`),
+            h('ul', { class: 'v3-mini-list' }, classified.decided.map((d) =>
+              h('li', {},
+                h('strong', {}, `${d.date ? `${formatShortDate(d.date)} ` : ''}${d.holding}`),
+                `：${d.decision}`,
+                d.local ? h('button', {
+                  type: 'button',
+                  class: 'text-btn',
+                  style: 'margin-left:6px;font-size:0.74rem',
+                  onClick: () => { unmarkDecidedLocal(d.id); paint(); },
+                }, '撤銷') : null)))) : null,
+          classified.ongoing.length ? h('div', { class: 'v3-sub-group' },
+            h('p', { class: 'v3-subhead' }, `持續追蹤提醒（未標為已決定，${classified.ongoing.length}）`),
+            h('div', { class: 'v3-dec-list' }, classified.ongoing.map((it) => ongoingAlertRow(it)))) : null)) : null);
 
-    // === BLOCK 2: 2. 淨資產與上週變化 (aligned with approved v3 preview, 100% real data) ===
+    // === BLOCK 2: 2. 淨資產與上週變化 ===
     const balances = balancesR && balancesR.ok ? (balancesR.data.balances || []) : [];
     const nwObj = (balancesR && balancesR.ok && balancesR.data.net_worth) || netWorth(balances);
     const nwTwd = nwObj.net_worth_twd;
@@ -204,35 +227,45 @@ export async function renderDashboard(main, ctx) {
     mount(main, freshnessNote(latestMeta), block1, block2, block3);
   }
 
-  function decisionRow(item, isDone) {
-    const tagCls = isDone ? 'v3-tag-ok' : (item.level === 'red' ? 'v3-tag-urgent' : 'v3-tag-amber');
-    const tagText = isDone ? '已處理' : (item.badge || (item.level === 'red' ? '留意' : '提醒'));
+  function pendingRow(item) {
+    const tagCls = item.urgency === 'high' ? 'v3-tag-urgent' : 'v3-tag-amber';
+    return h('details', { class: 'v3-dec-item' },
+      h('summary', { class: 'v3-dec-summary' },
+        h('span', { class: tagCls }, item.deadline),
+        h('span', { class: 'v3-dec-title' }, item.shortTitle),
+        h('span', { class: 'v3-chev', 'aria-hidden': 'true' }, '▾')),
+      h('div', { class: 'v3-dec-body' },
+        h('p', {}, item.sentence),
+        item.source ? h('p', { class: 'hint' }, item.source) : null,
+        h('div', { class: 'v3-dec-actions' },
+          ...(item.actions || ['標記已處理']).map((act, idx) => h('button', {
+            type: 'button',
+            class: idx === 0 ? 'btn primary v3-btn-sm' : 'btn v3-btn-sm',
+            onClick: () => { markDecidedLocal(item.id, item.holding || item.shortTitle, act); paint(); },
+          }, act)),
+          item.assetRef ? h('button', {
+            type: 'button',
+            class: 'btn v3-btn-sm',
+            onClick: () => ctx.go('holding', { asset: item.assetRef }),
+          }, '查看標的') : null)));
+  }
+
+  function ongoingAlertRow(item) {
     const ref = String(item.ref || item.title || '');
     const assetMatch = ref.includes(':') ? ref.split(':')[0] : '';
     return h('details', { class: 'v3-dec-item' },
       h('summary', { class: 'v3-dec-summary' },
-        h('span', { class: tagCls }, tagText),
+        h('span', { class: item.level === 'red' ? 'v3-tag-urgent' : 'v3-tag-amber' }, '追蹤'),
         h('span', { class: 'v3-dec-title' }, item.title),
         h('span', { class: 'v3-chev', 'aria-hidden': 'true' }, '▾')),
       h('div', { class: 'v3-dec-body' },
-        h('p', {}, item.detail || '請檢視最新價格與出場條件。'),
-        h('div', { class: 'v3-dec-actions' },
-          !isDone
-            ? h('button', {
-              type: 'button',
-              class: 'btn primary v3-btn-sm',
-              onClick: () => { markDecidedLocal(ref, '已檢視處理'); paint(); },
-            }, '標記已處理')
-            : h('button', {
-              type: 'button',
-              class: 'btn v3-btn-sm',
-              onClick: () => { unmarkDecidedLocal(ref); paint(); },
-            }, '移回待決定'),
-          assetMatch ? h('button', {
+        h('p', {}, item.detail || '持續追蹤中。'),
+        assetMatch ? h('div', { class: 'v3-dec-actions' },
+          h('button', {
             type: 'button',
             class: 'btn v3-btn-sm',
             onClick: () => ctx.go('holding', { asset: assetMatch }),
-          }, '查看標的') : null)));
+          }, '查看標的')) : null));
   }
 
   function holdingRow(row) {

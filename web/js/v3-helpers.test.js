@@ -9,6 +9,7 @@ import {
   displaySymbol,
   extractReportSummary,
   hasKnownCost,
+  parseDecisionState,
   summarizePriceDates,
 } from './v3-helpers.js';
 
@@ -33,19 +34,32 @@ test('hasKnownCost & computeInvestmentProfit exclude missing/zero cost holdings'
   assert.deepEqual(res.excluded, ['鴻海']);
 });
 
-test('classifyV3Decisions separates fresh triggers from ongoing/long-standing alerts without dropping any', () => {
-  const items = [
-    { kind: 'exit_line', level: 'red', ref: '2317:all', title: '鴻海：考慮全部了結', detail: '收盤 223 / 線 226.5，連續 4/1 日' },
-    { kind: 'exit_line', level: 'amber', ref: '2317:part', title: '鴻海：考慮部分了結', detail: '收盤 223 / 線 237，連續 30/3 日' },
-    { kind: 'exit_line', level: 'red', ref: 'MU:hard', title: '美光：考慮出場', detail: '收盤 760.19 / 線 902，連續 39/1 日' },
-    { kind: 'exit_line', level: 'red', ref: '2880:dd25', title: '華南金：回檔', detail: '自高點 51.9 回檔 -30.8%（門檻 25%）' },
+test('classifyV3Decisions uses backend covered_rules, due reviews, and new triggers (no day-count heuristic)', () => {
+  const ds = parseDecisionState({
+    v3_decision_state: JSON.stringify({
+      pending: [{ id: 'p1', code: '2317', holding: '鴻海', shortTitle: '鴻海｜長期持有', deadline: '12/31 前', actions: ['改列長期持有'] }],
+      watch: [{ id: 'w1', shortTitle: '長榮航 2618｜觀察' }],
+      later: [
+        { date: '2027-01-05', label: '1/5 到期', title: '季檢', detail: '未來' },
+        { date: '2026-12-28', label: '12/28 到期', title: '今日到期檢討', detail: '到期' },
+      ],
+      decided: [{ date: '2026-12-23', holding: 'MU', decision: '續抱' }],
+      covered_rules: { '2317:all': { date: '2026-12-22' }, 'AAL:fail': { date: '2026-12-11' } },
+    }),
+  });
+  const liveItems = [
+    { kind: 'exit_line', level: 'red', ref: '2317:all', title: '鴻海：全部了結', detail: '收盤 223 / 線 226.5，連續 4/1 日' },
+    { kind: 'exit_line', level: 'amber', ref: 'AAL:fail', title: '美國航空', detail: '收盤 12.32 / 線 12.55，連續 8/3 日' },
+    { kind: 'exit_line', level: 'red', ref: 'TSLA:fail', title: '特斯拉：新觸發', detail: '收盤 330 / 線 345，連續 1/1 日' },
+    { kind: 'exit_line', level: 'red', ref: '00881:dd20', title: '00881 回檔', detail: '自高點 57 回檔 -35%（門檻 20%）' },
     { kind: 'dca_paused', level: 'amber', ref: 'dca-1', title: '現金煞車', detail: '淨現金低於 2%' },
   ];
-  const { urgent, ongoing, decided } = classifyV3Decisions(items, {});
-  assert.equal(urgent.length, 1);
-  assert.equal(urgent[0].ref, '2317:all');
-  assert.equal(ongoing.length, 4);
-  assert.equal(decided.length, 0);
+  const res = classifyV3Decisions(liveItems, ds, {}, '2026-12-28');
+  assert.deepEqual(res.pending.map((p) => p.id), ['p1', 'review-2026-12-28-今日到期檢討', 'TSLA:fail']);
+  assert.equal(res.later.length, 1);
+  assert.equal(res.coveredLive.length, 2);
+  assert.equal(res.ongoing.length, 2); // drawdown + cash brake kept in ongoing, NOT marked decided
+  assert.equal(res.decided.length, 1);
 });
 
 test('computeWeeklyChange uses real 7-day performance point when available and falls back accurately', () => {
