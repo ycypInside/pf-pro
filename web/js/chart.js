@@ -30,8 +30,9 @@ export function lineChart(series, options = {}) {
   const height = options.height || 168;
   const pad = { l: options.compact ? 42 : 32, r: 8, t: 12, b: 20 };
   const dates = [];
-  const markers = (options.markers || []).filter((point) => Number.isFinite(Number(point.y)) && point.date);
+  const markers = (options.markers || []).filter((point) => (point.y !== null && point.y !== undefined && point.y !== '' && Number.isFinite(Number(point.y))) && point.date);
   series.forEach((item) => item.points.forEach((point) => {
+    if (point.y === null || point.y === undefined || point.y === '') return;
     const y = Number(point.y);
     if (!Number.isFinite(y)) return;
     if (!dates.includes(point.date)) dates.push(point.date);
@@ -49,6 +50,7 @@ export function lineChart(series, options = {}) {
   let min = Infinity;
   let max = -Infinity;
   series.forEach((item) => item.points.forEach((point) => {
+    if (point.y === null || point.y === undefined || point.y === '') return;
     const y = Number(point.y);
     if (!Number.isFinite(y)) return;
     if (y < min) min = y;
@@ -69,7 +71,7 @@ export function lineChart(series, options = {}) {
   const ticks = [max, (max + min) / 2, min];
   const lines = series.map((item) => {
     const points = item.points
-      .filter((point) => Number.isFinite(Number(point.y)))
+      .filter((point) => (point.y !== null && point.y !== undefined && point.y !== '' && Number.isFinite(Number(point.y))))
       .map((point) => `${xOf(point.date).toFixed(1)},${yOf(point.y).toFixed(1)}`)
       .join(' ');
     return el('polyline', { points, fill: 'none', stroke: item.color, 'stroke-width': '2', 'stroke-linejoin': 'round', 'stroke-linecap': 'round' });

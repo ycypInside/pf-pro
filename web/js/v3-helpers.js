@@ -42,7 +42,8 @@ export function computeInvestmentProfit(holdings) {
       continue;
     }
     const mv = Number(h.market_value_twd);
-    const pnl = Number(h.unrealized_pnl_twd);
+    const rawPnl = h.unrealized_pl_twd ?? h.unrealized_pnl_twd;
+    const pnl = rawPnl !== null && rawPnl !== undefined && rawPnl !== '' ? Number(rawPnl) : NaN;
     const cb = Number(h.cost_basis_twd ?? (Number.isFinite(mv) && Number.isFinite(pnl) ? mv - pnl : NaN));
     if (!Number.isFinite(mv) || !Number.isFinite(cb) || cb <= 0) continue;
     mvTwd += mv;
@@ -147,6 +148,7 @@ export function parseDecisionState(settings) {
  */
 function isCoveredStillPersisting(item, coveredInfo) {
   if (!coveredInfo) return false;
+  if (coveredInfo.persistent_exception === true) return true;
   if (coveredInfo.cleared === true) return false;
   const baseline = String(
     coveredInfo.covered_triggered_at || coveredInfo.triggered_at || coveredInfo.date || coveredInfo.decided_at || ''
@@ -449,8 +451,11 @@ export function buildV3Holdings(holdings, cards, alerts, decidedMap = {}, covere
     const mv = Number(h.market_value_twd) || 0;
     const qty = Number(h.quantity) || 0;
     const known = hasKnownCost(h);
-    const pnl = known && Number.isFinite(Number(h.unrealized_pnl_twd)) ? Number(h.unrealized_pnl_twd) : null;
-    const cb = known && Number.isFinite(Number(h.cost_basis_twd)) ? Number(h.cost_basis_twd) : (pnl != null ? mv - pnl : null);
+    const rawPnl = h.unrealized_pl_twd ?? h.unrealized_pnl_twd;
+    const cbRaw = h.cost_basis_twd ?? h.cost_twd;
+    const cbVal = known && cbRaw !== null && cbRaw !== undefined && cbRaw !== '' && Number.isFinite(Number(cbRaw)) ? Number(cbRaw) : null;
+    const pnl = known ? (rawPnl !== null && rawPnl !== undefined && rawPnl !== '' && Number.isFinite(Number(rawPnl)) ? Number(rawPnl) : (cbVal != null ? mv - cbVal : null)) : null;
+    const cb = cbVal != null ? cbVal : (pnl != null ? mv - pnl : null);
     if (!cur) {
       grouped.set(aid, {
         assetId: aid,
