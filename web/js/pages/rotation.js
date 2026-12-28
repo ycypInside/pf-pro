@@ -2,6 +2,7 @@ import { hasConfig, loadConfig, tryGet } from '../api.js';
 import { cacheKey, fetchBundle, freshnessNote, partsFromEnvelope, readCache, staleView } from '../bundle.js';
 import { writeCache } from '../swr.js';
 import { h, mount } from '../dom.js';
+import { displaySymbol } from '../v3-helpers.js';
 import { explainError, taipeiMonth } from '../money.js';
 import { renderMarkdown } from '../markdown.js';
 import { RESEARCH_FOOT, rotationView, taipeiToday } from '../research.js';
@@ -101,7 +102,7 @@ function rotationTable(weeks, onPick) {
       },
       h('td', {}, weekRange(week)),
       h('td', {}, h('span', { class: 'tag' }, row.market)),
-      h('td', {}, row.symbol || '—'),
+      h('td', {}, displaySymbol(row.asset_id, row.symbol) || '—'),
       h('td', {}, row.name || '—'),
       h('td', {}, row.note || '—'),
       h('td', {}, row.hasReport ? (row.reportDate || '—') : '尚無報告'))))));
@@ -120,7 +121,7 @@ function showReport(host, data, meta) {
   body.innerHTML = renderMarkdown(data.md || '');
   mount(host,
     freshnessNote(meta),
-    h('h2', {}, data.title || data.symbol || '報告'),
+    h('h2', {}, data.title || displaySymbol(data.asset_id, data.symbol) || '報告'),
     data.report_date ? h('p', { class: 'muted' }, data.report_date) : null,
     data.complete === false ? h('p', { class: 'estimate' }, '報告不完整') : null,
     history.length ? h('p', { class: 'hint' }, `歷史 ${history.join('、')}`) : null,

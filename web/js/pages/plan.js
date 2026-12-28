@@ -3,6 +3,7 @@ import { cacheKey, fetchBundle, freshnessNote, partsFromEnvelope, readCache, sta
 import { lineChart } from '../chart.js';
 import { h, mount } from '../dom.js';
 import { formatMoney, formatPct, formatTwd } from '../format.js';
+import { displaySymbol } from '../v3-helpers.js';
 import { explainError, taipeiMonth } from '../money.js';
 import {
   canMarkDebited,
@@ -145,7 +146,7 @@ function dcaSection(result) {
     return h('div', { class: 'dca-item' },
       h('article', { class: 'acct' },
         h('div', {},
-          h('p', { class: 'acct-name' }, item.name || item.symbol || item.dca_id),
+          h('p', { class: 'acct-name' }, item.name || displaySymbol(item.asset_id, item.symbol) || item.dca_id),
           h('p', { class: 'muted' }, debitDayLabel(item.debit_day)),
           item.note ? h('p', { class: 'hint' }, item.note) : null),
         h('div', { class: 'acct-amt' },
@@ -182,12 +183,18 @@ function dcaSection(result) {
 
 function brakeBanner(brake) {
   if (!brake || !brake.enabled) return null;
+  if (brake.mode === 'cash_floor') {
+    const below = !!brake.below_floor;
+    return h('div', { class: below ? 'banner err' : 'banner info', role: 'status' },
+      h('strong', {}, below ? '現金低於底線（暫停自行加碼）' : '現金底線規則（定期定額照扣）'),
+      h('p', {}, brake.reason || '現金底線約 NT$548,000，定期定額照常扣款，只有超過底線的現金才可用於自行加碼。'));
+  }
   if (brake.triggered) {
     return h('div', { class: 'banner err', role: 'status' },
-      h('strong', {}, '現金煞車'),
-      h('p', {}, brake.reason || '現金低於門檻，定額先暫停。'));
+      h('strong', {}, '現金底線提醒'),
+      h('p', {}, brake.reason || '現金低於門檻，請先留意現金水位。'));
   }
   return h('div', { class: 'banner info', role: 'status' },
-    h('strong', {}, '現金煞車'),
-    h('p', {}, '煞車已啟用，目前未觸發。'));
+    h('strong', {}, '現金底線規則'),
+    h('p', {}, '目前現金水位正常，定期定額照常扣款。'));
 }

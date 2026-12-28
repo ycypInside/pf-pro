@@ -911,7 +911,7 @@ test('待您決定 shows 今天無事 when the count is zero', async ({ page }) 
   try {
     await page.goto('/#/overview');
     await expect(page.getByText('今天無需動手')).toBeVisible();
-    await expect(page.getByText('較前期：尚無前期快照')).toBeVisible();
+    await expect(page.getByText('較上週總淨資產快照：待補')).toBeVisible();
   } finally {
     gets.decisions = saved;
   }

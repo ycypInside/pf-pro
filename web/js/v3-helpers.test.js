@@ -13,11 +13,16 @@ import {
   summarizePriceDates,
 } from './v3-helpers.js';
 
-test('displaySymbol preserves leading zeros for TW-00xxx ETFs', () => {
+test('displaySymbol preserves leading zeros for TW-00xxx ETFs even without assetId or with .TW suffix', () => {
   assert.equal(displaySymbol('TW-0050', 50), '0050');
   assert.equal(displaySymbol('TW-006208', 6208), '006208');
+  assert.equal(displaySymbol('', 6208), '006208');
+  assert.equal(displaySymbol('', '6208.TW'), '006208');
+  assert.equal(displaySymbol('', 50), '0050');
   assert.equal(displaySymbol('TW-00881', 881), '00881');
+  assert.equal(displaySymbol('', 881), '00881');
   assert.equal(displaySymbol('TW-00981A', '00981A'), '00981A');
+  assert.equal(displaySymbol('TW-2317', 2317), '2317');
   assert.equal(displaySymbol('US-MU', 'MU'), 'MU');
 });
 
@@ -34,48 +39,67 @@ test('hasKnownCost & computeInvestmentProfit exclude missing/zero cost holdings'
   assert.deepEqual(res.excluded, ['鴻海']);
 });
 
-test('classifyV3Decisions uses backend covered_rules, due reviews, and new triggers (no day-count heuristic)', () => {
+test('classifyV3Decisions: persists decided, re-triggers cleared, merges same-holding new conditions, promotes add-eligible drawdown & manual alerts', () => {
   const ds = parseDecisionState({
     v3_decision_state: JSON.stringify({
-      pending: [{ id: 'p1', code: '2317', holding: '鴻海', shortTitle: '鴻海｜長期持有', deadline: '12/31 前', actions: ['改列長期持有'] }],
+      pending: [{ id: 'p1', code: '2317', holding: '鴻海', shortTitle: '鴻海｜長期持有', deadline: '12/31 前', sentence: '原本待決', actions: ['改列長期持有'] }],
+      manual_alerts: [{ id: 'aal-brent', code: 'AAL', holding: '美國航空', shortTitle: '美國航空｜Brent 105–110 檢討', sentence: '油價觸及 105–110 區間' }],
       watch: [{ id: 'w1', shortTitle: '長榮航 2618｜觀察' }],
       later: [
         { date: '2027-01-05', label: '1/5 到期', title: '季檢', detail: '未來' },
         { date: '2026-12-28', label: '12/28 到期', title: '今日到期檢討', detail: '到期' },
       ],
       decided: [{ date: '2026-12-23', holding: 'MU', decision: '續抱' }],
-      covered_rules: { '2317:all': { date: '2026-12-22' }, 'AAL:fail': { date: '2026-12-11' } },
+      covered_rules: {
+        '2317:all': { date: '2026-12-22' }, // 連續 10 日 > 4 個工作日 -> 同一條件持續中，不重複詢問
+        'AAL:fail': { date: '2026-12-11' }, // 連續 2 日 <= 11 個工作日 -> 曾解除後再次觸發，要合併回 AAL 待決定！
+      },
     }),
   });
   const liveItems = [
-    { kind: 'exit_line', level: 'red', ref: '2317:all', title: '鴻海：全部了結', detail: '收盤 223 / 線 226.5，連續 4/1 日' },
-    { kind: 'exit_line', level: 'amber', ref: 'AAL:fail', title: '美國航空', detail: '收盤 12.32 / 線 12.55，連續 8/3 日' },
+    { kind: 'exit_line', level: 'red', ref: '2317:all', title: '鴻海：全部了結', detail: '收盤 223 / 線 226.5，連續 10/1 日' },
+    { kind: 'exit_line', level: 'amber', ref: '2317:ma60', title: '鴻海：跌破季線', detail: '收盤 223 / 季線 225，連續 1/1 日' },
+    { kind: 'exit_line', level: 'amber', ref: 'AAL:fail', title: '美國航空：破線', detail: '收盤 12.32 / 線 12.55，連續 2/3 日' },
     { kind: 'exit_line', level: 'red', ref: 'TSLA:fail', title: '特斯拉：新觸發', detail: '收盤 330 / 線 345，連續 1/1 日' },
-    { kind: 'exit_line', level: 'red', ref: '00881:dd20', title: '00881 回檔', detail: '自高點 57 回檔 -35%（門檻 20%）' },
-    { kind: 'dca_paused', level: 'amber', ref: 'dca-1', title: '現金煞車', detail: '淨現金低於 2%' },
+    { kind: 'exit_line', level: 'amber', ref: '00881:dd15', title: '00881 回檔加碼', detail: '自高點回檔 -16%，達分批加碼條件' },
+    { kind: 'exit_line', level: 'red', ref: '00881:dd20', title: '00881 回檔檢討', detail: '自高點 57 回檔 -35%（不加碼，僅檢討）' },
   ];
-  const res = classifyV3Decisions(liveItems, ds, {}, '2026-12-28');
-  assert.deepEqual(res.pending.map((p) => p.id), ['p1', 'review-2026-12-28-今日到期檢討', 'TSLA:fail']);
+  const res = classifyV3Decisions(liveItems, ds, {}, '2026-12-28', { cashAboveFloor: true });
+  // 2317:all stays covered; 2317:ma60 merges into p1; AAL:fail re-triggers and merges into aal-brent; 00881:dd15 promoted to pending; 00881:dd20 stays ongoing
+  assert.deepEqual(res.pending.map((p) => p.id), ['p1', 'aal-brent', 'review-2026-12-28-今日到期檢討', 'TSLA:fail', '00881:dd15']);
+  const p2317 = res.pending.find((p) => p.id === 'p1');
+  assert.equal(p2317.mergedTriggers.length, 1);
+  assert.match(p2317.sentence, /跌破季線/);
+  const pAal = res.pending.find((p) => p.id === 'aal-brent');
+  assert.equal(pAal.mergedTriggers.length, 1);
+  assert.match(pAal.sentence, /再次觸發/);
+  assert.equal(res.coveredLive.length, 1);
+  assert.equal(res.ongoing.length, 1);
   assert.equal(res.later.length, 1);
-  assert.equal(res.coveredLive.length, 2);
-  assert.equal(res.ongoing.length, 2); // drawdown + cash brake kept in ongoing, NOT marked decided
   assert.equal(res.decided.length, 1);
 });
 
-test('computeWeeklyChange uses real 7-day performance point when available and falls back accurately', () => {
-  const series = [
-    { date: '2026-12-21', nav: 13000000 },
-    { date: '2026-12-27', nav: 12800000 },
+test('computeWeeklyChange uses ONLY Snapshots.net_worth_twd (nwDayChange.week), never Perf_Daily, returns null when missing', () => {
+  const perfSeries = [
+    { date: '2026-12-21', nav: 11800000 },
     { date: '2026-12-28', nav: 12900000 },
   ];
-  const wk = computeWeeklyChange(12900000, series, null);
-  assert.equal(wk.isWeekly, true);
-  assert.equal(wk.diffTwd, -100000);
-  assert.equal(wk.label, '較上週 12/21 收盤');
+  // Missing nwDayChange.week -> MUST return null (never fall back to perfSeries!)
+  assert.equal(computeWeeklyChange(12822191.29, perfSeries, { change_twd: -20514, prev_date: '2026-12-25', week: null }), null);
 
-  const fb = computeWeeklyChange(12900000, [], { change_twd: -12000, change_pct: -0.001, prev_date: '2026-12-25' });
-  assert.equal(fb.isWeekly, false);
-  assert.equal(fb.label, '較 12/25 快照');
+  // Valid Snapshots.net_worth_twd week comparison
+  const wk = computeWeeklyChange(12822191.29, perfSeries, {
+    week: {
+      current_date: '2026-12-28',
+      current_nw_twd: 12822191.29,
+      prev_date: '2026-12-21',
+      prev_nw_twd: 13000971.56,
+      basis: 'Snapshots.net_worth_twd',
+    },
+  });
+  assert.equal(wk.isWeekly, true);
+  assert.equal(Math.round(wk.diffTwd), -178780);
+  assert.equal(wk.label, '較 12/21 → 12/28 總淨資產');
 });
 
 test('computeLoanBalanceTwd & summarizePriceDates compute from live rows', () => {

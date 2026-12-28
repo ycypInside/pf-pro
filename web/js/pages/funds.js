@@ -1,6 +1,7 @@
 import { hasConfig, loadConfig, tryGet } from '../api.js';
 import { cacheKey, fetchBundle, freshnessNote, partsFromEnvelope, readCache, staleView } from '../bundle.js';
 import { h, mount } from '../dom.js';
+import { displaySymbol } from '../v3-helpers.js';
 import { formatTwd } from '../format.js';
 import { explainError, taipeiMonth } from '../money.js';
 import { RESEARCH_FOOT, fundViews, weightText, weightWidth } from '../research.js';
@@ -79,7 +80,7 @@ function topRow(row) {
   return h('div', { class: 'weight-row' },
     h('span', { class: 'muted' }, row.rank == null ? '' : String(row.rank)),
     h('span', { class: 'weight-name' },
-      row.name || row.symbol || '—',
+      row.name || displaySymbol(row.asset_id, row.symbol) || '—',
       row.held ? h('span', { class: 'tag' }, '直接持有') : null),
     h('span', {}, weightText(row.weight)),
     bar(row.weight));
@@ -106,7 +107,7 @@ function lookthroughSection(view) {
     h('h2', {}, '重疊曝險'),
     h('p', { class: 'hint' }, '估算（僅前十大）'),
     view.lookthrough.map((row) => h('details', { class: 'look-row' },
-      h('summary', {}, `${row.name || row.symbol} 直接 ${money(row.direct)} + 透過基金 ${money(row.via)} = ${money(row.total)}`),
+      h('summary', {}, `${row.name || displaySymbol(row.asset_id, row.symbol)} 直接 ${money(row.direct)} + 透過基金 ${money(row.via)} = ${money(row.total)}`),
       row.funds.map((fund) => h('p', { class: 'muted' }, `${fund.name} ${weightText(fund.weight)} · ${money(fund.via)}`)))));
 }
 

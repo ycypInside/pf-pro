@@ -156,7 +156,7 @@ export async function renderDashboard(main, ctx) {
     const deltaPillCls = wk ? (wk.diffTwd >= 0 ? 'v3-delta-pill up' : 'v3-delta-pill down') : 'v3-delta-pill neutral';
     const deltaText = wk
       ? `${wk.diffTwd >= 0 ? '▲ +' : '▼ '}${formatTwd(wk.diffTwd)}${wk.diffPct != null ? `（${formatPct(wk.diffPct)}）` : ''}`
-      : '尚無前期快照';
+      : '待補';
     const exclNote = profit.excluded.length ? `（不含${profit.excluded.join('、')}）` : '';
 
     const block2 = h('section', { class: 'v3-section' },
@@ -168,7 +168,7 @@ export async function renderDashboard(main, ctx) {
         h('p', { class: 'v3-nw-num' }, nwTwd != null ? formatTwd(nwTwd) : '—'),
         h('div', { class: 'v3-nw-delta-row' },
           h('span', { class: deltaPillCls }, deltaText),
-          wk ? h('span', { class: 'v3-nw-ref' }, wk.label) : h('span', { class: 'v3-nw-ref' }, '較前期：尚無前期快照')),
+          wk ? h('span', { class: 'v3-nw-ref' }, wk.label) : h('span', { class: 'v3-nw-ref' }, '較上週總淨資產快照：待補')),
         h('div', { class: 'v3-nw-grid' },
           h('div', { class: 'v3-nw-cell' },
             h('span', {}, '總資產'),

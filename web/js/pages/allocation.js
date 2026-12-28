@@ -2,6 +2,7 @@ import { hasConfig, loadConfig, tryGet } from '../api.js';
 import { cacheKey, fetchBundle, freshnessNote, partsFromEnvelope, readCache, staleView } from '../bundle.js';
 import { h } from '../dom.js';
 import { formatPct, formatTwd } from '../format.js';
+import { displaySymbol } from '../v3-helpers.js';
 import { explainError, taipeiMonth } from '../money.js';
 import { adviceCard } from './advice.js';
 
@@ -116,9 +117,9 @@ function sentimentCard(sentiment, indicators) {
 
 function valuationTags(data) {
   const tags = [];
-  if (data.stale_count) tags.push(h('span', { class: 'tag' }, `${data.stale_count} 筆報價過期`));
+  if (data.stale_count) tags.push(h('details', { class: 'v3-details-inline' }, h('summary', { class: 'tag' }, `${data.stale_count} 筆報價過期`), h('p', { class: 'hint' }, '僅列計依各市場實際交易日判定確實過期的報價。')));
   (data.last_valuations || []).forEach((row) => {
-    const name = row.name || row.symbol;
+    const name = row.name || displaySymbol(row.asset_id, row.symbol);
     tags.push(h('span', { class: 'tag' }, row.date ? `${name} 最後估值 ${row.date}` : `${name} 沒有估值`));
   });
   return tags.length ? h('div', { class: 'tags' }, tags) : null;

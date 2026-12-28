@@ -177,7 +177,7 @@ function valuationTags(data) {
   const stale = (data.holdings || []).filter((row) => row.is_stale).length;
   if (stale) tags.push(h('span', { class: 'tag' }, `${stale} 檔報價過期`));
   (data.last_valuations || []).forEach((row) => {
-    const name = row.name || row.symbol;
+    const name = row.name || displaySymbol(row.asset_id, row.symbol);
     tags.push(h('span', { class: 'tag' }, row.date ? `${name} 最後估值 ${row.date}` : `${name} 沒有估值`));
   });
   return tags.length ? h('div', { class: 'tags' }, tags) : null;
@@ -202,7 +202,7 @@ function holdingList(rows) {
   if (!rows.length) return h('p', { class: 'muted' }, '這個區間沒有持倉。');
   return h('div', {}, rows.map((row) => h('article', { class: 'acct' },
     h('div', {},
-      h('p', { class: 'acct-name' }, row.name || row.symbol || row.asset_id),
+      h('p', { class: 'acct-name' }, row.name || displaySymbol(row.asset_id, row.symbol) || row.asset_id),
       h('p', { class: 'muted' }, [
         row.account_name || row.account_id,
         row.is_stale ? '報價過期' : '',
