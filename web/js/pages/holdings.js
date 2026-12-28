@@ -2,6 +2,7 @@ import { tryGet } from '../api.js';
 import { chartQuery } from '../bundle.js';
 import { h, mount } from '../dom.js';
 import { formatMoney, formatPct, formatQty, formatTwd } from '../format.js';
+import { displaySymbol } from '../v3-helpers.js';
 import { groupHoldings, joinHoldings, quoteTone, sortHoldings } from '../groups.js';
 import { quoteMarks } from '../valuation.js';
 import { formatLevel, levelLadder } from '../levels.js';
@@ -86,7 +87,7 @@ function quoteRow(row) {
       marks.badges.map((badge) => h('span', { class: `tag mini basis-${badge.id}` }, badge.label))),
     h('span', { class: toneClass }, quoted(formatPct(row.change_pct), stale))),
   h('span', { class: 'quote-sub' },
-    h('span', { class: grey ? 'estimate' : 'muted' }, `${row.symbol} · ${quoted(formatMoney(row.price, row.currency), stale)}`),
+    h('span', { class: grey ? 'estimate' : 'muted' }, `${displaySymbol(row.asset_id, row.symbol)} · ${quoted(formatMoney(row.price, row.currency), stale)}`),
     sparkline(row.spark, stale ? 'flat' : tone)),
   marks.pending ? h('span', { class: 'estimate quote-stale' }, `最後淨值 ${marks.date || '—'}`) : null,
   !marks.pending && !stale && marks.date ? h('span', { class: 'muted quote-stale' }, `價格 ${marks.date}`) : null,
@@ -157,7 +158,7 @@ async function openDetail(row) {
     chartButton('candle', 'K 線'));
   const range = rangeMarker(data.levels, data.rows && data.rows.length ? data.rows[data.rows.length - 1].c : row.price);
   mount(body,
-    h('p', { class: 'muted' }, `${data.symbol || row.symbol} · ${formatQty(row.quantity)}`),
+    h('p', { class: 'muted' }, `${displaySymbol(row.asset_id, data.symbol || row.symbol)} · ${formatQty(row.quantity)}`),
     data.source === 'stored' ? h('p', { class: 'hint' }, '價格來源：已儲存淨值') : null,
     tools,
     canvas,

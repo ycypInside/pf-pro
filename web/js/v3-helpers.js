@@ -3,12 +3,19 @@
 const DECIDED_KEY = 'pfpro.v3.decided';
 
 /** Preserve leading zeros for Taiwan ETFs (0050, 006208, 00881, 00981A) even when Sheets returns numeric codes. */
+const TW_ETF_PAD = {
+  '50': '0050', '56': '0056', '6208': '006208', '881': '00881', '878': '00878',
+  '713': '00713', '919': '00919', '929': '00929', '940': '00940', '631L': '00631L', '981A': '00981A',
+};
+
 export function displaySymbol(assetId, symbol) {
   const aid = String(assetId || '').trim();
-  const sym = String(symbol ?? '').trim();
+  const rawSym = String(symbol ?? '').trim();
+  const cleanSym = rawSym.replace(/\.TW$/i, '').toUpperCase();
   if (/^TW-00\d+[A-Z]?$/i.test(aid)) return aid.slice(3).toUpperCase();
-  if (/^00\d+[A-Z]?$/i.test(sym)) return sym.toUpperCase();
-  if (sym) return sym;
+  if (/^00\d+[A-Z]?$/i.test(cleanSym)) return cleanSym;
+  if (TW_ETF_PAD[cleanSym]) return TW_ETF_PAD[cleanSym];
+  if (rawSym) return rawSym;
   return aid.replace(/^(TW|US|FUND|BOND)-/i, '');
 }
 
@@ -114,6 +121,7 @@ export function parseDecisionState(settings) {
       watch: Array.isArray(parsed.watch) ? parsed.watch : [],
       later: Array.isArray(parsed.later) ? parsed.later : [],
       decided: Array.isArray(parsed.decided) ? parsed.decided : [],
+      manual_alerts: Array.isArray(parsed.manual_alerts) ? parsed.manual_alerts : [],
       covered_rules: parsed.covered_rules && typeof parsed.covered_rules === 'object' ? parsed.covered_rules : {},
     };
   } catch {
@@ -132,8 +140,67 @@ export function parseDecisionState(settings) {
  * - decided: locally decided items + decisionState.decided (plus covered live alerts stay out of pending)
  * - ongoing: all other live alerts NOT in covered_rules and NOT in pending (e.g. drawdown reviews, cash brake, stale) — kept accessible in collapsed section and NEVER marked decided
  */
-export function classifyV3Decisions(liveItems, decisionState, decidedMap = {}, todayIso = new Date().toISOString().slice(0, 10)) {
-  const ds = decisionState || { pending: [], watch: [], later: [], decided: [], covered_rules: {} };
+function weekdaysBetween(fromIso, toIso) {
+  const from = String(fromIso || '').slice(0, 10);
+  const to = String(toIso || '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || from >= to) return 0;
+  let n = 0;
+  let d = new Date(`${from}T00:00:00Z`);
+  const end = new Date(`${to}T00:00:00Z`);
+  for (let i = 0; i < 400 && d < end; i++) {
+    d = new Date(d.getTime() + 86400000);
+    const w = d.getUTCDay();
+    if (w !== 0 && w !== 6) n++;
+  }
+  return n;
+}
+
+function parseStreakDays(item) {
+  if (Number.isFinite(Number(item && item.streak_days)) && Number(item.streak_days) > 0) {
+    return Number(item.streak_days);
+  }
+  const text = String((item && item.detail) || '');
+  const m = text.match(/連續\s*(\d+)(?:\s*\/\s*\d+)?\s*日/);
+  return m ? Number(m[1]) : null;
+}
+
+/** True if a previously decided covered_rule is STILL the same uninterrupted trigger (not cleared & re-triggered). */
+function isCoveredStillPersisting(item, coveredInfo, todayIso) {
+  if (!coveredInfo) return false;
+  if (coveredInfo.cleared === true) return false;
+  const decidedDate = String(coveredInfo.date || coveredInfo.decided_at || '').slice(0, 10);
+  const triggeredAt = String((item && item.triggered_at) || '').slice(0, 10);
+  if (triggeredAt && decidedDate && triggeredAt > decidedDate) return false;
+  const streak = parseStreakDays(item);
+  if (streak != null && decidedDate && decidedDate < todayIso) {
+    const biz = weekdaysBetween(decidedDate, todayIso);
+    // If streak length is <= weekdays elapsed since decision, the condition cleared after the decision and later re-triggered.
+    if (biz > 0 && streak <= biz) return false;
+  }
+  return true;
+}
+
+/** True when a drawdown alert satisfies additional-purchase conditions (e.g. buy/add rule & cash above floor). */
+function isAddEligibleDrawdown(item, options = {}) {
+  if (!item) return false;
+  if (item.add_eligible === true) return options.cashAboveFloor !== false;
+  const text = `${item.title || ''} ${item.action || ''} ${item.detail || ''}`;
+  if (/(不加碼|暫停加碼|停損|減碼|出清)/.test(text)) return false;
+  if (/(加碼|分批買|逢低買|回補|可買進)/.test(text)) return options.cashAboveFloor !== false;
+  return false;
+}
+
+function registerPendingCodes(map, item) {
+  const raw = String(item.code || '').trim();
+  if (!raw) return;
+  for (const part of raw.split(/[\/,\s]+/).filter(Boolean)) {
+    const key = displaySymbol('', part).toUpperCase();
+    if (!map.has(key)) map.set(key, item);
+  }
+}
+
+export function classifyV3Decisions(liveItems, decisionState, decidedMap = {}, todayIso = new Date().toISOString().slice(0, 10), options = {}) {
+  const ds = decisionState || { pending: [], manual_alerts: [], watch: [], later: [], decided: [], covered_rules: {} };
   const covered = ds.covered_rules || {};
 
   const pending = [];
@@ -141,7 +208,7 @@ export function classifyV3Decisions(liveItems, decisionState, decidedMap = {}, t
   const ongoing = [];
   const coveredLive = [];
   const decided = [];
-  const seenPendingCards = new Set();
+  const pendingByCode = new Map();
 
   // 1. Local decisions first (most recent)
   for (const [ref, rec] of Object.entries(decidedMap || {})) {
@@ -164,11 +231,12 @@ export function classifyV3Decisions(liveItems, decisionState, decidedMap = {}, t
     });
   }
 
-  // 3. Explicit pending items from private backend state
-  for (const item of ds.pending || []) {
+  // 3. Explicit pending items & manual fundamental alerts (e.g. AAL Brent 105-110 / FY26 FCF<0) from private backend Settings
+  const curated = [...(ds.pending || []), ...(ds.manual_alerts || [])];
+  for (const item of curated) {
     const id = String(item.id || item.shortTitle || item.holding || '');
-    if (decidedMap[id]) continue;
-    pending.push({
+    if (!id || decidedMap[id]) continue;
+    const entry = {
       id,
       code: item.code || '',
       holding: item.holding || '',
@@ -178,9 +246,18 @@ export function classifyV3Decisions(liveItems, decisionState, decidedMap = {}, t
       sentence: item.sentence || '',
       actions: Array.isArray(item.actions) && item.actions.length ? item.actions : ['標記已處理'],
       source: item.source || '',
-      kind: 'curated',
-    });
-    if (item.code) seenPendingCards.add(String(item.code));
+      kind: item.kind || 'curated',
+      mergedTriggers: [],
+    };
+    const codeKey = entry.code ? displaySymbol('', entry.code).toUpperCase() : '';
+    if (codeKey && pendingByCode.has(codeKey)) {
+      const existing = pendingByCode.get(codeKey);
+      existing.mergedTriggers.push(entry);
+      existing.sentence = `${existing.sentence}；另觸發：${entry.shortTitle}${entry.sentence ? `（${entry.sentence}）` : ''}`;
+    } else {
+      pending.push(entry);
+      registerPendingCodes(pendingByCode, entry);
+    }
   }
 
   // 4. Scheduled reviews: due (date <= today) -> pending; future (date > today) -> later
@@ -199,6 +276,7 @@ export function classifyV3Decisions(liveItems, decisionState, decidedMap = {}, t
           actions: ['標記已檢討'],
           source: '排定檢討',
           kind: 'due_review',
+          mergedTriggers: [],
         });
       }
     } else {
@@ -206,39 +284,59 @@ export function classifyV3Decisions(liveItems, decisionState, decidedMap = {}, t
     }
   }
 
-  // 5. Live API alerts: covered_rules -> never re-ask; new/different price-line trigger -> pending; drawdown/brake/stale -> ongoing (never marked decided)
+  // 5. Live API alerts:
+  //    - covered_rules still persisting -> coveredLive (do NOT re-ask)
+  //    - covered_rules cleared & later re-triggered -> Pending again
+  //    - different new condition on a holding already in Pending -> MERGE into that holding's Pending item (do NOT hide in collapsed)
+  //    - drawdown alert meeting additional-purchase conditions -> Pending (or merged)
+  //    - other non-actionable drawdown / brake -> ongoing
   for (const it of liveItems || []) {
     if (it.kind === 'stale_quote') continue;
     const ref = String(it.ref || it.title || '');
     if (decidedMap[ref]) continue;
 
-    if (covered[ref]) {
+    if (covered[ref] && isCoveredStillPersisting(it, covered[ref], todayIso)) {
       coveredLive.push({ ...it, coveredInfo: covered[ref] });
       continue;
     }
 
     if (it.kind === 'exit_line') {
       const detail = String(it.detail || '');
-      const cardKey = ref.split(':')[0] || it.title;
+      const rawCardKey = ref.split(':')[0] || it.title;
+      const cardKey = displaySymbol('', rawCardKey).toUpperCase();
       const ruleId = ref.split(':')[1] || '';
       const isDrawdown = detail.includes('自高點') || /^dd\d+/i.test(ruleId);
       const isStaleRule = ruleId === 'stale' || detail.includes('報價日');
+      const retriggered = !!covered[ref];
+      const shouldBePending = !isStaleRule && (!isDrawdown || isAddEligibleDrawdown(it, options));
 
-      if (!isDrawdown && !isStaleRule && !seenPendingCards.has(cardKey)) {
-        seenPendingCards.add(cardKey);
-        pending.push({
-          id: ref,
-          code: cardKey,
-          holding: it.title || cardKey,
-          shortTitle: it.title || ref,
-          deadline: it.level === 'red' ? '新觸發' : '留意條件',
-          urgency: it.level === 'red' ? 'high' : 'normal',
-          sentence: detail || '請檢視最新價格與出場條件。',
-          actions: ['標記已處理'],
-          source: '即時規則觸發',
-          kind: 'live_trigger',
-          assetRef: cardKey,
-        });
+      if (shouldBePending) {
+        if (pendingByCode.has(cardKey)) {
+          // Merge different new condition for the same holding into its existing Pending item!
+          const existing = pendingByCode.get(cardKey);
+          const triggerLabel = it.title || ref;
+          existing.mergedTriggers = existing.mergedTriggers || [];
+          existing.mergedTriggers.push({ id: ref, title: triggerLabel, detail, retriggered });
+          const note = `${retriggered ? '再次觸發' : '另觸發新條件'}：${triggerLabel}${detail ? `（${detail}）` : ''}`;
+          existing.sentence = existing.sentence ? `${existing.sentence}；${note}` : note;
+        } else {
+          const entry = {
+            id: ref,
+            code: cardKey,
+            holding: it.title || cardKey,
+            shortTitle: retriggered ? `${it.title || ref}（再次觸發）` : (it.title || ref),
+            deadline: retriggered ? '再次觸發' : (isDrawdown ? '可評估加碼' : (it.level === 'red' ? '新觸發' : '留意條件')),
+            urgency: it.level === 'red' || retriggered ? 'high' : 'normal',
+            sentence: detail || '請檢視最新價格與條件。',
+            actions: [isDrawdown ? '評估加碼' : '標記已處理'],
+            source: retriggered ? '條件解除後再次觸發' : (isDrawdown ? '回檔達加碼條件' : '即時規則觸發'),
+            kind: isDrawdown ? 'drawdown_add' : 'live_trigger',
+            assetRef: cardKey,
+            mergedTriggers: [],
+          };
+          pending.push(entry);
+          pendingByCode.set(cardKey, entry);
+        }
         continue;
       }
       ongoing.push(it);
@@ -261,54 +359,28 @@ export function classifyV3Decisions(liveItems, decisionState, decidedMap = {}, t
 }
 
 /**
- * Compute real weekly net worth change from performance series (target ~7 days prior, within 5–10 days).
- * Falls back accurately to nwDayChange if no weekly snapshot is available; never invents numbers.
+ * Compute weekly total net worth change strictly from Snapshots.net_worth_twd (both sides exclude insurance).
+ * NEVER falls back to Perf_Daily / investment assets; returns null when weekly snapshot data is missing (UI shows 待補).
  */
-export function computeWeeklyChange(currentNw, perfSeries, nwDayChange) {
-  const cur = Number(currentNw);
-  const pts = (perfSeries || [])
-    .filter((p) => p && p.date && Number.isFinite(Number(p.nav)) && Number(p.nav) > 0)
-    .sort((a, b) => String(a.date).localeCompare(String(b.date)));
-
-  if (Number.isFinite(cur) && pts.length >= 2) {
-    const latest = pts[pts.length - 1];
-    const latestMs = Date.parse(latest.date);
-    if (Number.isFinite(latestMs)) {
-      const targetMs = latestMs - 7 * 86400000;
-      let best = null;
-      let bestDist = Infinity;
-      for (const p of pts) {
-        const ms = Date.parse(p.date);
-        const daysAgo = (latestMs - ms) / 86400000;
-        if (daysAgo >= 5 && daysAgo <= 10) {
-          const dist = Math.abs(ms - targetMs);
-          if (dist < bestDist) {
-            bestDist = dist;
-            best = p;
-          }
-        }
-      }
-      if (best) {
-        const prevNav = Number(best.nav);
-        const diffTwd = cur - prevNav;
-        return {
-          diffTwd,
-          diffPct: prevNav > 0 ? diffTwd / prevNav : null,
-          label: `較上週 ${formatShortDate(best.date)} 收盤`,
-          isWeekly: true,
-        };
-      }
-    }
-  }
-
-  if (nwDayChange && nwDayChange.change_twd != null) {
-    const diffTwd = Number(nwDayChange.change_twd);
-    const diffPct = nwDayChange.change_pct != null ? Number(nwDayChange.change_pct) : null;
-    const refLabel = nwDayChange.prev_date ? `較 ${formatShortDate(nwDayChange.prev_date)} 快照` : '較前期快照';
-    return { diffTwd, diffPct, label: refLabel, isWeekly: false };
-  }
-
-  return null;
+export function computeWeeklyChange(currentNw, _perfSeries, nwDayChange) {
+  const w = nwDayChange && nwDayChange.week;
+  if (!w || w.prev_nw_twd == null || !(Number(w.prev_nw_twd) > 0)) return null;
+  const cur = Number.isFinite(Number(currentNw)) ? Number(currentNw) : Number(w.current_nw_twd);
+  if (!Number.isFinite(cur)) return null;
+  const prev = Number(w.prev_nw_twd);
+  const diffTwd = cur - prev;
+  const diffPct = prev > 0 ? diffTwd / prev : null;
+  const fromLabel = formatShortDate(w.prev_date);
+  const toLabel = formatShortDate(w.current_date);
+  return {
+    diffTwd,
+    diffPct,
+    prevDate: w.prev_date,
+    currentDate: w.current_date,
+    label: `較 ${fromLabel} → ${toLabel} 總淨資產`,
+    isWeekly: true,
+    basis: w.basis || 'Snapshots.net_worth_twd',
+  };
 }
 
 /** Sum loan balances from accounts (fallback to total_liabilities_twd). */
