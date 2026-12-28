@@ -39,7 +39,7 @@ test('hasKnownCost & computeInvestmentProfit exclude missing/zero cost holdings'
   assert.deepEqual(res.excluded, ['鴻海']);
 });
 
-test('classifyV3Decisions: persists decided, re-triggers cleared, merges same-holding new conditions, promotes add-eligible drawdown & manual alerts', () => {
+test('classifyV3Decisions uses backend triggered_at for price lines, holidays, MAs, drawdowns, and local decidedMap', () => {
   const ds = parseDecisionState({
     v3_decision_state: JSON.stringify({
       pending: [{ id: 'p1', code: '2317', holding: '鴻海', shortTitle: '鴻海｜長期持有', deadline: '12/31 前', sentence: '原本待決', actions: ['改列長期持有'] }],
@@ -51,32 +51,58 @@ test('classifyV3Decisions: persists decided, re-triggers cleared, merges same-ho
       ],
       decided: [{ date: '2026-12-23', holding: 'MU', decision: '續抱' }],
       covered_rules: {
-        '2317:all': { date: '2026-12-22' }, // 連續 10 日 > 4 個工作日 -> 同一條件持續中，不重複詢問
-        'AAL:fail': { date: '2026-12-11' }, // 連續 2 日 <= 11 個工作日 -> 曾解除後再次觸發，要合併回 AAL 待決定！
+        // Holiday case: 2317:all decided 12/22, 12/25 was holiday so only 4 trading days to 12/28; triggered_at=12/22 <= 12/22 -> stays covered!
+        '2317:all': { date: '2026-12-22' },
+        // AAL original decision 12/11 with 12/17 episode acknowledged -> stays covered on 12/17, re-triggers on 12/30!
+        'AAL:fail': { date: '2026-12-11', covered_triggered_at: '2026-12-17' },
+        // MA200 cleared and re-triggered after 12/23 decision -> MUST re-trigger!
+        '2880:ma200': { date: '2026-12-23' },
+        // Drawdown (no streak text!) persisting since 12/17 -> stays covered
+        '2880:dd25': { date: '2026-12-23' },
+        // Drawdown (no streak text!) cleared and re-triggered on 12/29 after 12/17 decision -> MUST re-trigger!
+        '2891:dd25': { date: '2026-12-17' },
       },
     }),
   });
+  // Local UI decidedMap: TSLA:fail was marked decided on 12/22, then cleared and re-triggered on 12/28 -> MUST re-trigger!
+  // MU:fail was marked decided on 12/23, triggered_at is still 10/30 -> stays covered!
+  const localDecided = {
+    'TSLA:fail': { id: 'TSLA:fail', date: '2026-12-22', holding: '特斯拉', decision: '已處理' },
+    'MU:fail': { id: 'MU:fail', date: '2026-12-23', holding: '美光', decision: '已處理' },
+  };
   const liveItems = [
-    { kind: 'exit_line', level: 'red', ref: '2317:all', title: '鴻海：全部了結', detail: '收盤 223 / 線 226.5，連續 10/1 日' },
-    { kind: 'exit_line', level: 'amber', ref: '2317:ma60', title: '鴻海：跌破季線', detail: '收盤 223 / 季線 225，連續 1/1 日' },
-    { kind: 'exit_line', level: 'amber', ref: 'AAL:fail', title: '美國航空：破線', detail: '收盤 12.32 / 線 12.55，連續 2/3 日' },
-    { kind: 'exit_line', level: 'red', ref: 'TSLA:fail', title: '特斯拉：新觸發', detail: '收盤 330 / 線 345，連續 1/1 日' },
-    { kind: 'exit_line', level: 'amber', ref: '00881:dd15', title: '00881 回檔加碼', detail: '自高點回檔 -16%，達分批加碼條件' },
-    { kind: 'exit_line', level: 'red', ref: '00881:dd20', title: '00881 回檔檢討', detail: '自高點 57 回檔 -35%（不加碼，僅檢討）' },
+    { kind: 'exit_line', type: 'close_below', level: 'red', ref: '2317:all', title: '鴻海：全部了結', detail: '收盤 223 / 線 226.5，連續 4/1 日', triggered_at: '2026-12-22', close_date: '2026-12-28', streak_days: 4 },
+    { kind: 'exit_line', type: 'close_below', level: 'amber', ref: '2317:ma60', title: '鴻海：跌破季線', detail: '收盤 223 / 季線 225，連續 1/1 日', triggered_at: '2026-12-28', close_date: '2026-12-28', streak_days: 1 },
+    { kind: 'exit_line', type: 'close_below', level: 'amber', ref: 'AAL:fail', title: '美國航空：破線', detail: '收盤 12.32 / 線 12.55，連續 8/3 日', triggered_at: '2026-12-17', close_date: '2026-12-24', streak_days: 8 },
+    { kind: 'exit_line', type: 'close_below', level: 'amber', ref: '2880:ma200', title: '華南金：跌破 200 日線', detail: '收盤 35.9 / 線 39.84，連續 1/1 日', triggered_at: '2026-12-28', close_date: '2026-12-28', streak_days: 1 },
+    { kind: 'exit_line', type: 'dd_from_peak', level: 'red', ref: '2880:dd25', title: '華南金：回檔 25%', detail: '自高點 51.9 回檔 -30.8%（門檻 25%）', triggered_at: '2026-12-17', close_date: '2026-12-28', streak_days: 7 },
+    { kind: 'exit_line', type: 'dd_from_peak', level: 'amber', ref: '2891:dd25', title: '中信金：回檔加碼', detail: '自高點 78.7 回檔 -26.0%，達分批加碼條件', triggered_at: '2026-12-28', close_date: '2026-12-28', streak_days: 1 },
+    { kind: 'exit_line', type: 'close_below', level: 'red', ref: 'TSLA:fail', title: '特斯拉：破線', detail: '收盤 330 / 線 345，連續 1/1 日', triggered_at: '2026-12-28', close_date: '2026-12-24', streak_days: 1 },
+    { kind: 'exit_line', type: 'close_below', level: 'amber', ref: 'MU:fail', title: '美光：破線', detail: '收盤 760 / 線 960，連續 40/2 日', triggered_at: '2026-10-30', close_date: '2026-12-24', streak_days: 40 },
+    { kind: 'exit_line', type: 'dd_from_peak', level: 'red', ref: '00881:dd20', title: '00881 回檔檢討', detail: '自高點 57 回檔 -35%（不加碼，僅檢討）', triggered_at: '2026-11-03', close_date: '2026-12-28', streak_days: 38 },
   ];
-  const res = classifyV3Decisions(liveItems, ds, {}, '2026-12-28', { cashAboveFloor: true });
-  // 2317:all stays covered; 2317:ma60 merges into p1; AAL:fail re-triggers and merges into aal-brent; 00881:dd15 promoted to pending; 00881:dd20 stays ongoing
-  assert.deepEqual(res.pending.map((p) => p.id), ['p1', 'aal-brent', 'review-2026-12-28-今日到期檢討', 'TSLA:fail', '00881:dd15']);
-  const p2317 = res.pending.find((p) => p.id === 'p1');
-  assert.equal(p2317.mergedTriggers.length, 1);
-  assert.match(p2317.sentence, /跌破季線/);
-  const pAal = res.pending.find((p) => p.id === 'aal-brent');
-  assert.equal(pAal.mergedTriggers.length, 1);
-  assert.match(pAal.sentence, /再次觸發/);
-  assert.equal(res.coveredLive.length, 1);
+  const res = classifyV3Decisions(liveItems, ds, localDecided, '2026-12-28', { cashAboveFloor: true });
+  // Pending: p1 (+merged 2317:ma60), aal-brent, due review, 2880:ma200 (retriggered MA), 2891:dd25 (retriggered add-eligible drawdown), TSLA:fail (retriggered local decided!)
+  assert.deepEqual(res.pending.map((p) => p.id), ['p1', 'aal-brent', 'review-2026-12-28-今日到期檢討', '2880:ma200', '2891:dd25', 'TSLA:fail']);
+  assert.equal(res.pending.find((p) => p.id === 'p1').mergedTriggers.length, 1);
+  assert.match(res.pending.find((p) => p.id === 'TSLA:fail').shortTitle, /再次觸發/);
+  assert.match(res.pending.find((p) => p.id === '2880:ma200').shortTitle, /再次觸發/);
+  assert.match(res.pending.find((p) => p.id === '2891:dd25').shortTitle, /再次觸發/);
+  // Covered: 2317:all (holiday-safe!), AAL:fail (12/17 acknowledged), 2880:dd25 (persisting drawdown), MU:fail (persisting local decided)
+  assert.equal(res.coveredLive.length, 4);
   assert.equal(res.ongoing.length, 1);
-  assert.equal(res.later.length, 1);
-  assert.equal(res.decided.length, 1);
+});
+
+test('AAL:fail with covered_triggered_at re-triggers when a later episode starts after 12/17', () => {
+  const ds = parseDecisionState({
+    v3_decision_state: JSON.stringify({
+      covered_rules: { 'AAL:fail': { date: '2026-12-11', covered_triggered_at: '2026-12-17' } },
+    }),
+  });
+  const live = [{ kind: 'exit_line', type: 'close_below', level: 'amber', ref: 'AAL:fail', title: '美國航空：破線', detail: '收盤 12.1 / 線 12.55，連續 3/3 日', triggered_at: '2026-12-30', close_date: '2026-12-30', streak_days: 3 }];
+  const res = classifyV3Decisions(live, ds, {}, '2026-12-30');
+  assert.deepEqual(res.pending.map((p) => p.id), ['AAL:fail']);
+  assert.equal(res.pending[0].deadline, '再次觸發');
 });
 
 test('computeWeeklyChange uses ONLY Snapshots.net_worth_twd (nwDayChange.week), never Perf_Daily, returns null when missing', () => {
@@ -84,10 +110,8 @@ test('computeWeeklyChange uses ONLY Snapshots.net_worth_twd (nwDayChange.week), 
     { date: '2026-12-21', nav: 11800000 },
     { date: '2026-12-28', nav: 12900000 },
   ];
-  // Missing nwDayChange.week -> MUST return null (never fall back to perfSeries!)
   assert.equal(computeWeeklyChange(12822191.29, perfSeries, { change_twd: -20514, prev_date: '2026-12-25', week: null }), null);
 
-  // Valid Snapshots.net_worth_twd week comparison
   const wk = computeWeeklyChange(12822191.29, perfSeries, {
     week: {
       current_date: '2026-12-28',
