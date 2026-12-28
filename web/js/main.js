@@ -4,25 +4,38 @@ import { renderCards } from './pages/cards.js';
 import { renderDashboard } from './pages/dashboard.js';
 import { renderEntry } from './pages/entry.js';
 import { renderFunds } from './pages/funds.js';
+import { renderHoldingDetail } from './pages/holding-detail.js';
+import { renderMoreHub, renderPlanHub, renderResearchHub } from './pages/hubs.js';
 import { renderPaper } from './pages/paper.js';
-import { renderRotation } from './pages/rotation.js';
-import { renderPlan } from './pages/plan.js';
 import { renderPerformance } from './pages/performance.js';
+import { renderPlan } from './pages/plan.js';
 import { renderRecords } from './pages/records.js';
+import { renderRotation } from './pages/rotation.js';
 import { renderSettings } from './pages/settings.js';
 
+const NAV_TABS = [
+  { key: 'overview', title: '今天', icon: 'M4 10.5 12 4l8 6.5V20a1 1 0 0 1-1 1h-5v-6H10v6H5a1 1 0 0 1-1-1z' },
+  { key: 'research', title: '研究', icon: 'M6 5h12v14H6zM6 9h12M9 13h6M9 16h4' },
+  { key: 'plan', title: '計畫', icon: 'M4 16l4-5 3 3 6-8M5 19h14' },
+  { key: 'more', title: '更多', icon: 'M5 7h14M5 12h14M5 17h14' },
+];
+
 const PAGES = {
-  overview: { title: '總覽', render: renderDashboard, icon: 'M4 10.5 12 4l8 6.5V20a1 1 0 0 1-1 1h-5v-6H10v6H5a1 1 0 0 1-1-1z' },
-  plan: { title: '計畫', render: renderPlan, icon: 'M4 16l4-5 3 3 6-8M5 19h14' },
-  cards: { title: '持股卡', render: renderCards, icon: 'M6 4h12v16H6zM8 8h8M8 12h5' },
-  paper: { title: '紙上倉', render: renderPaper, icon: 'M5 7h14v12H5zM8 7V5h8v2' },
-  performance: { title: '績效', render: renderPerformance, icon: 'M4 19V5M4 19h16M8 15l3.2-4 2.6 2.4L18 8' },
-  allocation: { title: '配置', render: renderAllocation, icon: 'M12 5a7 7 0 1 0 .01 0M12 12V5M12 12l5 3' },
-  funds: { title: '基金成分', render: renderFunds, icon: 'M4 19V10M9 19V5M14 19v-6M19 19V8' },
-  rotation: { title: '個股分析', render: renderRotation, icon: 'M6 5h12v14H6zM6 9h12M9 3v4M15 3v4' },
-  entry: { title: '記帳', render: renderEntry, icon: 'M12 5v14M5 12h14' },
-  records: { title: '明細', render: renderRecords, icon: 'M8 7h11M8 12h11M8 17h11M5 7h.01M5 12h.01M5 17h.01' },
-  settings: { title: '設定', render: renderSettings, icon: 'M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM12 3.5v2.2M12 18.3v2.2M4.8 6.2l1.6 1.6M17.6 16.2l1.6 1.6M3.5 12h2.2M18.3 12h2.2M4.8 17.8l1.6-1.6M17.6 7.8l1.6-1.6' },
+  overview: { title: '今天', tab: 'overview', render: renderDashboard },
+  today: { title: '今天', tab: 'overview', render: renderDashboard },
+  holding: { title: '持股詳情', tab: 'overview', render: renderHoldingDetail },
+  research: { title: '研究', tab: 'research', render: renderResearchHub },
+  rotation: { title: '個股分析', tab: 'research', render: renderRotation },
+  funds: { title: '基金成分', tab: 'research', render: renderFunds },
+  plan: { title: '計畫', tab: 'plan', render: renderPlanHub },
+  allocation: { title: '資產配置', tab: 'plan', render: renderAllocation },
+  performance: { title: '績效', tab: 'plan', render: renderPerformance },
+  more: { title: '更多', tab: 'more', render: renderMoreHub },
+  entry: { title: '記帳', tab: 'more', render: renderEntry },
+  records: { title: '明細', tab: 'more', render: renderRecords },
+  paper: { title: '模擬交易', tab: 'more', render: renderPaper },
+  cards: { title: '持股卡總表', tab: 'more', render: renderCards },
+  settings: { title: '設定', tab: 'more', render: renderSettings },
 };
 
 let generation = 0;
@@ -77,22 +90,22 @@ function render() {
   const gen = ++generation;
   const { name, query } = parseRoute(location.hash);
   const page = PAGES[name];
-  document.title = `${page.title} · 帳簿`;
+  document.title = `${page.title} · PF Pro`;
   const app = document.querySelector('#app');
   clear(app);
   const main = h('main', { id: 'main', class: 'main' });
   app.append(
-    h('header', { class: 'top' },
+    h('header', { class: 'top v3-top' },
       h('div', { class: 'top-row' },
-        h('p', { class: 'brand' }, h('span', { class: 'chop', 'aria-hidden': 'true' }, '帳'), '帳簿'),
+        h('p', { class: 'brand' }, h('span', { class: 'chop', 'aria-hidden': 'true' }, 'PF'), 'PF Pro'),
         h('button', { type: 'button', class: 'text-btn', onClick: () => render() }, '重新整理')),
-      h('h1', {}, page.title)),
+      h('h1', { class: 'v3-page-title' }, page.title)),
     main,
-    h('nav', { class: 'nav', 'aria-label': '主要' },
-      Object.entries(PAGES).map(([key, item]) => h('a', {
-        href: `#/${key}`,
-        class: key === name ? 'on' : '',
-        'aria-current': key === name ? 'page' : false,
+    h('nav', { class: 'nav v3-nav-4', 'aria-label': '主要' },
+      NAV_TABS.map((item) => h('a', {
+        href: `#/${item.key}`,
+        class: item.key === page.tab ? 'on' : '',
+        'aria-current': item.key === page.tab ? 'page' : false,
       }, icon(item.icon), h('span', {}, item.title)))));
   syncOffline();
   page.render(main, { go, reload: render, alive: () => gen === generation, query });

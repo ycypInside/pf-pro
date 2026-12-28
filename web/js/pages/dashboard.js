@@ -1,19 +1,17 @@
 import { hasConfig, loadConfig, tryGet } from '../api.js';
 import { cacheKey, fetchOverview, freshnessNote, readCache, staleView, viewFromOverview } from '../bundle.js';
-import { writeCache } from '../swr.js';
-import { buildToday } from '../today.js';
 import { h, mount } from '../dom.js';
-import { formatPct, formatRate, formatTwd } from '../format.js';
-import { kindLabel } from '../labels.js';
-import { explainError, netWorth, splitCategories, taipeiMonth, withTwd } from '../money.js';
-import { dayChange, decisionView, pathProgress, wanLabel } from '../p1.js';
-import { valuationFacts, valuationNote } from '../valuation.js';
-import { entryQuery, readTemplates } from '../prefs.js';
-import { renderAccountGroups } from './accounts.js';
-import { adviceCard } from './advice.js';
-import { alertsBlock } from './alerts.js';
-import { renderHoldings } from './holdings.js';
-import { lightSummary, todayCard, todayExtraSections } from './today.js';
+import { formatMoney, formatPct, formatTwd } from '../format.js';
+import { explainError, netWorth, taipeiMonth } from '../money.js';
+import { dayChange } from '../p1.js';
+import {
+  buildV3Holdings,
+  computeInvestmentProfit,
+  formatShortDate,
+  loadDecidedMap,
+  markDecidedLocal,
+  unmarkDecidedLocal,
+} from '../v3-helpers.js';
 
 export async function renderDashboard(main, ctx) {
   if (!hasConfig()) {
@@ -23,250 +21,191 @@ export async function renderDashboard(main, ctx) {
   const month = taipeiMonth();
   const token = loadConfig().token;
   const stored = readCache(cacheKey('overview', [], month));
-  const storedFinance = readCache(cacheKey('finance_summary', [], month));
-  if (stored) paint(viewFromOverview(stored.body), staleView(stored.savedAt), financeInput(storedFinance, null));
+  let latestView = stored ? viewFromOverview(stored.body) : null;
+  let latestMeta = stored ? staleView(stored.savedAt) : null;
+  let latestCards = [];
+  let latestDca = [];
+
+  if (latestView) paint();
   else main.append(h('p', { class: 'muted' }, '讀取中…'));
-  const [loaded, financeR, settingsR] = await Promise.all([
+
+  const [loaded, cardsR, dcaR] = await Promise.all([
     fetchOverview(month, tryGet, { token }),
-    tryGet('finance_summary'),
-    tryGet('settings'),
+    tryGet('holding_cards'),
+    tryGet('dca'),
   ]);
   if (!ctx.alive()) return;
-  if (financeR.ok) writeCache(cacheKey('finance_summary', [], month), financeR.data, undefined, token);
-  const settings = settingsR.ok ? settingsR.data.settings : null;
-  paint(loaded, null, financeInput(financeR.ok ? { body: financeR.data, savedAt: Date.now() } : storedFinance, financeR, settings));
+  latestView = loaded;
+  latestMeta = null;
+  latestCards = cardsR.ok ? (cardsR.data.cards || []) : [];
+  latestDca = dcaR.ok ? (dcaR.data.items || []) : [];
+  paint();
 
-  function paint(loadedView, meta, finance) {
-  const { accountsR, balancesR, incomeR, checksR, pricesR, holdingsR, quotesR, adviceR, alertsR, planR, decisionsR } = loadedView;
-  main.replaceChildren();
-  const fatal = [accountsR, balancesR, incomeR, checksR].find((item) => !item.ok);
-  if (fatal && fatal.error && fatal.error.payload && fatal.error.payload.error === 'unauthorized') {
-    main.append(h('div', { class: 'banner err', role: 'alert' },
-      h('strong', {}, '權杖被拒絕'),
-      h('p', {}, explainError('unauthorized'))),
-    h('button', { type: 'button', class: 'btn', onClick: () => ctx.go('settings') }, '前往設定'));
-    return;
+  function paint() {
+    const { accountsR, balancesR, holdingsR, alertsR, decisionsR } = latestView;
+    main.replaceChildren();
+    const fatal = [accountsR, balancesR].find((item) => !item.ok);
+    if (fatal && fatal.error && fatal.error.payload && fatal.error.payload.error === 'unauthorized') {
+      main.append(
+        h('div', { class: 'banner err', role: 'alert' },
+          h('strong', {}, '連線密碼無效'),
+          h('p', {}, explainError('unauthorized'))),
+        h('button', { type: 'button', class: 'btn primary', onClick: () => ctx.go('settings') }, '前往設定'));
+      return;
+    }
+
+    const decidedMap = loadDecidedMap();
+    const holdings = holdingsR && holdingsR.ok ? (holdingsR.data.holdings || []) : [];
+    const alerts = alertsR && alertsR.ok ? (alertsR.data.alerts || []) : [];
+    const decData = decisionsR && decisionsR.ok ? decisionsR.data : {};
+    const decItems = (decData.items || []).filter((it) => it.kind === 'exit_line' || it.kind === 'dca_paused');
+
+    const { rows, watchItems, soldItems } = buildV3Holdings(holdings, latestCards, alerts, decidedMap);
+    const pendingDec = decItems.filter((it) => !decidedMap[it.ref]);
+    const doneDec = decItems.filter((it) => !!decidedMap[it.ref]);
+
+    // Collect future scheduled review dates (e.g. 1/5 quarterly review, 1/8 MU confirmation)
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const futureReviews = [];
+    const seenFuture = new Set();
+    for (const c of latestCards) {
+      if (c.status && c.status !== 'active') continue;
+      for (const r of c.rules || []) {
+        if (r.status === 'active' && r.type === 'date_reached' && r.date && r.date > todayIso) {
+          const key = `${r.date}|${r.action}`;
+          if (seenFuture.has(key)) continue;
+          seenFuture.add(key);
+          futureReviews.push({ date: r.date, name: c.name, action: r.action || '排定檢討' });
+        }
+      }
+    }
+    futureReviews.sort((a, b) => a.date.localeCompare(b.date));
+
+    // === BLOCK 1: 1. 今天需要你決定的事 ===
+    const block1 = h('section', { class: 'card v3-block' },
+      h('div', { class: 'v3-block-head' },
+        h('h2', { class: 'v3-sec-title' }, '1. 今天需要你決定的事'),
+        h('span', { class: pendingDec.length ? 'v3-pill red' : 'v3-pill ok' },
+          pendingDec.length ? `${pendingDec.length} 件待決定` : '今天無需動手')),
+      pendingDec.length
+        ? h('div', { class: 'v3-dec-list' }, pendingDec.map((it) => decisionRow(it, false)))
+        : h('p', { class: 'v3-calm' }, '目前沒有尚未處理的觸發條件，照原計畫持有即可。'),
+      watchItems.length ? h('div', { class: 'v3-watch-box' },
+        h('p', { class: 'v3-subhead' }, '觀察名單（未持有）'),
+        ...watchItems.map((w) => h('div', { class: 'v3-watch-row' },
+          h('strong', {}, `${w.key} ${w.name}`),
+          h('span', { class: 'muted' }, w.note)))) : null,
+      (futureReviews.length || doneDec.length) ? h('details', { class: 'v3-details' },
+        h('summary', {}, `尚未到期檢討（${futureReviews.length}）與已處理項目（${doneDec.length}）`),
+        futureReviews.length ? h('ul', { class: 'v3-mini-list' }, futureReviews.slice(0, 6).map((f) =>
+          h('li', {}, `${formatShortDate(f.date)} · ${f.name}：${f.action}`))) : null,
+        doneDec.length ? h('div', { class: 'v3-dec-list' }, doneDec.map((it) => decisionRow(it, true))) : null) : null);
+
+    // === BLOCK 2: 2. 淨資產與上週變化 ===
+    const balances = balancesR && balancesR.ok ? (balancesR.data.balances || []) : [];
+    const nwObj = (balancesR && balancesR.ok && balancesR.data.net_worth) || netWorth(balances);
+    const nwTwd = nwObj.net_worth_twd;
+    const chg = dayChange(decData.nw_day_change);
+    const profit = computeInvestmentProfit(holdings);
+    const latestPriceDate = rows.reduce((best, r) => (r.priceDate && r.priceDate > best ? r.priceDate : best), '');
+
+    const deltaText = chg && chg.change_twd != null
+      ? `${chg.change_twd >= 0 ? '+' : ''}${formatTwd(chg.change_twd)}${chg.change_pct != null ? `（${formatPct(chg.change_pct)}）` : ''}`
+      : '尚無前期快照';
+    const deltaClass = chg && chg.change_twd != null ? (chg.change_twd >= 0 ? 'v3-up' : 'v3-down') : 'muted';
+
+    const block2 = h('section', { class: 'card v3-block v3-nw-card' },
+      h('div', { class: 'v3-block-head' },
+        h('h2', { class: 'v3-sec-title' }, '2. 淨資產與上週變化'),
+        latestPriceDate ? h('span', { class: 'v3-date-tag' }, `報價至 ${formatShortDate(latestPriceDate)}`) : null),
+      h('div', { class: 'v3-nw-main' },
+        h('p', { class: 'v3-nw-num' }, nwTwd != null ? formatTwd(nwTwd) : '—'),
+        h('p', { class: `v3-nw-delta ${deltaClass}` }, `較前期：${deltaText}`)),
+      h('div', { class: 'v3-nw-sub' },
+        h('div', {},
+          h('span', { class: 'v3-kv-label' }, '投資帳面損益（不含未填成本標的）'),
+          h('strong', { class: profit.pnlTwd >= 0 ? 'v3-up' : 'v3-down' },
+            `${profit.pnlTwd >= 0 ? '+' : ''}${formatTwd(profit.pnlTwd)}${profit.pct != null ? `（${formatPct(profit.pct)}）` : ''}`)),
+        profit.excluded.length
+          ? h('p', { class: 'hint' }, `已排除成本未填寫標的：${profit.excluded.join('、')}（淨資產不含保險）。`)
+          : h('p', { class: 'hint' }, '淨資產不含保險保單。')));
+
+    // === BLOCK 3: 3. 持股（最接近出場條件排前面） ===
+    const pendingDcaNotes = latestDca.filter((d) => String(d.note || '').includes('在途') || String(d.note || '').includes('待確認'));
+    const block3 = h('section', { class: 'card v3-block' },
+      h('div', { class: 'v3-block-head' },
+        h('h2', { class: 'v3-sec-title' }, '3. 持股（最接近出場條件排前面）'),
+        h('span', { class: 'muted' }, `${rows.length} 檔`)),
+      rows.length
+        ? h('div', { class: 'v3-hold-list' }, rows.map((row) => holdingRow(row)))
+        : h('p', { class: 'muted' }, '目前沒有持有中的標的。'),
+      (pendingDcaNotes.length || soldItems.length) ? h('details', { class: 'v3-details' },
+        h('summary', {}, `在途定額（${pendingDcaNotes.length}）與已出清歷史（${soldItems.length}）`),
+        pendingDcaNotes.length ? h('div', { class: 'v3-sub-group' },
+          h('p', { class: 'v3-subhead' }, '在途／待確認定額'),
+          h('ul', { class: 'v3-mini-list' }, pendingDcaNotes.map((d) => h('li', {}, `${d.name}：${d.note}`)))) : null,
+        soldItems.length ? h('div', { class: 'v3-sub-group' },
+          h('p', { class: 'v3-subhead' }, '已出清標的（歷史）'),
+          h('ul', { class: 'v3-mini-list' }, soldItems.map((s) => h('li', {}, `${s.key} ${s.name}：${s.note}`)))) : null) : null);
+
+    mount(main, freshnessNote(latestMeta), block1, block2, block3);
   }
 
-  const accounts = accountsR.ok ? accountsR.data.accounts : [];
-  const names = Object.fromEntries(accounts.map((account) => [account.account_id, account.name]));
-  const quotes = pricesR.ok ? pricesR.data.quotes : [];
-  const rawBalances = balancesR.ok ? balancesR.data.balances : [];
-  const balances = withTwd(rawBalances, quotes);
-  const holdings = holdingsR.ok ? holdingsR.data.holdings : [];
-  const summary = balancesR.ok && balancesR.data.net_worth
-    ? balancesR.data.net_worth
-    : netWorth({ balances, holdings });
-  const report = incomeR.ok ? incomeR.data.report : null;
-  const categories = report ? splitCategories(report.by_category) : { income: [], expense: [] };
-  const known = new Set(accounts.map((account) => account.account_id));
-  const templates = readTemplates(localStorage).filter((item) => !item.account_id || known.has(item.account_id));
-
-  const quoteBook = quotesR.ok ? quotesR.data.quotes : {};
-  const decisionData = decisionsR && decisionsR.ok ? decisionsR.data : null;
-  const decisions = decisionView(decisionData);
-  const planData = planR && planR.ok ? planR.data : null;
-  const change = dayChange(decisionData) || dayChange(planData);
-  const path = pathProgress(planData);
-  const today = finance && finance.pending
-    ? { pending: true }
-    : buildToday(finance && finance.summary, {
-      now: new Date(),
-      settings: finance && finance.settings,
-      fetchFailed: !!(finance && finance.fetchFailed),
-      fromCache: !!(finance && finance.fromCache),
-      cacheStale: !!(finance && finance.cacheStale),
-      error: finance && finance.error,
-    });
-
-  mount(main,
-    freshnessNote(meta),
-    todayCard(today),
-    section('待您決定', decisionsBody(decisions)),
-    h('section', { class: 'hero' },
-      h('div', { class: 'hero-top' },
-        h('p', { class: 'eyebrow' }, '淨資產 · 台幣'),
-        h('button', { type: 'button', class: 'text-btn', onClick: () => ctx.reload() }, '重新整理')),
-      h('p', { class: 'net num' }, formatTwd(summary.net_worth_twd)),
-      changeLine(change),
-      valuationNote(valuationFacts({
-        quotes: quoteBook,
-        holdings,
-        books: [balancesR.ok ? balancesR.data : null, planData, quotesR.ok ? quotesR.data : null],
-      }), 'valuation hero-valuation'),
-      pathBar(path),
-      h('dl', { class: 'split' },
-        stat('資產', formatTwd(summary.total_assets_twd)),
-        stat('負債', formatTwd(summary.total_liabilities_twd)),
-        stat('現金', formatTwd(summary.cash_twd)),
-        stat('投資', formatTwd(summary.investments_twd)))),
-    h('div', { class: 'quick' },
-      h('button', { type: 'button', class: 'btn', onClick: () => ctx.go('entry', { tab: 'cash', mode: 'expense' }) }, '記支出'),
-      h('button', { type: 'button', class: 'btn', onClick: () => ctx.go('entry', { tab: 'cash', mode: 'income' }) }, '記收入'),
-      h('button', { type: 'button', class: 'btn', onClick: () => ctx.go('entry', { tab: 'transfer' }) }, '轉帳')),
-    templates.length ? section('再記一筆', templateChips(templates, names, ctx)) : null,
-    missingFx(summary),
-    adviceCard(adviceR.ok ? adviceR.data : null, !adviceR.ok),
-    section('檢討提醒', alertsBlock(alertsR)),
-    section('帳戶餘額', balancesR.ok
-      ? renderAccountGroups(balancesR.data.balances || rawBalances, accounts, balancesR.data.institutions || [], localStorage)
-      : renderAccountGroups(rawBalances, accounts, [], localStorage)),
-    section(`${month.label}收支`, incomeR.ok ? incomeBlock(report, categories) : failNote(incomeR)),
-    section('持倉', [
-      lightSummary(today, 'single'),
-      renderHoldings(holdingsR.ok ? (holdingsR.data.holdings || holdings) : holdings, quoteBook, names),
-    ], 'sec-holdings'),
-    section('報價與最後估值日', pricesR.ok ? priceBlock(pricesR.data) : failNote(pricesR, '報價'), 'sec-quotes'),
-    section('資料檢查', checksR.ok ? checkBlock(checksR.data.warnings || []) : failNote(checksR)),
-    todayExtraSections(today));
+  function decisionRow(item, isDone) {
+    const toneCls = isDone ? 'ok' : (item.level === 'red' ? 'red' : 'amber');
+    const summary = h('summary', { class: 'v3-dec-summary' },
+      h('span', { class: `v3-dot ${toneCls}`, 'aria-hidden': 'true' }),
+      h('span', { class: 'v3-dec-title' }, item.title),
+      h('span', { class: 'v3-chev', 'aria-hidden': 'true' }, '›'));
+    const assetMatch = String(item.ref || '').split(':')[0];
+    return h('details', { class: 'v3-dec-item' },
+      summary,
+      h('div', { class: 'v3-dec-body' },
+        h('p', {}, item.detail || '請檢視最新價格與出場條件。'),
+        h('div', { class: 'v3-dec-actions' },
+          !isDone
+            ? h('button', {
+              type: 'button',
+              class: 'btn primary v3-btn-sm',
+              onClick: () => { markDecidedLocal(item.ref, '已檢視處理'); paint(); },
+            }, '標記已處理')
+            : h('button', {
+              type: 'button',
+              class: 'btn v3-btn-sm',
+              onClick: () => { unmarkDecidedLocal(item.ref); paint(); },
+            }, '移回待決定'),
+          assetMatch ? h('button', {
+            type: 'button',
+            class: 'btn v3-btn-sm',
+            onClick: () => ctx.go('holding', { asset: assetMatch }),
+          }, '查看標的') : null)));
   }
-}
 
-function financeInput(cached, result, settings) {
-  if (!result && !cached) return { pending: true };
-  if (result && result.ok) {
-    return { summary: result.data, fromCache: false, fetchFailed: false, cacheStale: false, settings: settings || null };
-  }
-  if (cached && cached.body) {
-    const view = staleView(cached.savedAt);
-    return {
-      summary: cached.body,
-      fromCache: true,
-      fetchFailed: !!(result && !result.ok),
-      cacheStale: view.stale,
-      error: result && result.error,
-      settings: settings || null,
-    };
-  }
-  if (!result) return { pending: true };
-  return {
-    summary: null,
-    fromCache: false,
-    fetchFailed: true,
-    cacheStale: false,
-    error: result.error,
-    settings: settings || null,
-  };
-}
-
-function templateChips(templates, names, ctx) {
-  return h('div', { class: 'chips' }, templates.map((item) => {
-    const account = names[item.account_id];
-    const text = account ? `${item.label || item.category} · ${account}` : (item.label || item.category);
+  function holdingRow(row) {
+    const pnlStr = row.costKnown && row.pnlTwd != null
+      ? `${row.pnlTwd >= 0 ? '+' : ''}${formatTwd(row.pnlTwd)}${row.pnlPct != null ? ` (${formatPct(row.pnlPct)})` : ''}`
+      : '成本未填';
+    const pnlCls = !row.costKnown || row.pnlTwd == null ? 'muted' : (row.pnlTwd >= 0 ? 'v3-up' : 'v3-down');
+    const pillCls = row.tone === 'red' ? 'v3-pill red' : row.tone === 'amber' ? 'v3-pill amber' : row.tone === 'decided' ? 'v3-pill muted' : 'v3-pill ok';
     return h('button', {
       type: 'button',
-      class: 'chip',
-      onClick: () => ctx.go('entry', entryQuery(item)),
-    }, text);
-  }));
-}
-
-function decisionsBody(decisions) {
-  const note = h('p', { class: 'hint' }, decisions.disclaimer || '待決事項僅為提醒，不是操作單。');
-  if (!decisions.known) {
-    return h('div', {}, h('p', { class: 'muted' }, '讀不到待決定事項。'), note);
+      class: 'v3-hold-row',
+      onClick: () => ctx.go('holding', { asset: row.assetId }),
+    },
+    h('div', { class: 'v3-hold-left' },
+      h('div', { class: 'v3-hold-name-line' },
+        h('span', { class: 'v3-code' }, row.symbol),
+        h('strong', { class: 'v3-hold-name' }, row.name)),
+      h('span', { class: pillCls }, row.statusLabel)),
+    h('div', { class: 'v3-hold-right' },
+      h('strong', { class: 'v3-price' }, row.lastPrice != null ? formatMoney(row.lastPrice, row.currency) : '—'),
+      h('span', { class: `v3-pnl ${pnlCls}` }, pnlStr)));
   }
-  if (!decisions.count) {
-    return h('div', {}, h('p', { class: 'ok-text' }, '今天無事'), note);
-  }
-  return h('div', {},
-    decisions.items.map((item) => h('article', { class: `decision decision-${item.kind}` },
-      h('p', {}, item.title),
-      item.detail ? h('p', { class: 'muted' }, item.detail) : null)),
-    note);
-}
-
-function changeLine(change) {
-  if (!change) return null;
-  const twd = Number.isFinite(change.twd) ? formatTwd(change.twd) : '—';
-  const pct = Number.isFinite(change.pct) ? formatPct(change.pct) : '—';
-  const tone = !Number.isFinite(change.twd) ? '' : change.twd < 0 ? 'down' : change.twd > 0 ? 'up' : '';
-  const span = change.prevDate && change.date ? ` ${change.prevDate} → ${change.date}` : '';
-  return h('p', { class: `day-change ${tone}` }, `總淨值較前一日 ${twd}（${pct}）${span}`);
-}
-
-function pathBar(path) {
-  if (!path || !Number.isFinite(path.start) || !Number.isFinite(path.target)) return null;
-  const ratio = Number.isFinite(path.ratio) ? path.ratio : 0;
-  const width = Math.max(0, Math.min(1, ratio)) * 100;
-  const state = ratio >= 1 ? '已超過第一年' : ratio < 0 ? '還沒回到起點' : `完成 ${Math.round(ratio * 100)}%`;
-  return h('div', { class: 'path' },
-    h('p', { class: 'path-label' }, `路徑 D ${wanLabel(path.start)} → 第一年 ${wanLabel(path.target)}`),
-    h('div', { class: 'path-track' }, h('span', { class: 'path-fill', style: `width:${width}%` })),
-    h('p', { class: 'path-label' }, state));
 }
 
 function needConfig(ctx) {
-  return h('div', { class: 'stack' },
-    h('p', { class: 'lede' }, '尚未設定連線。網址與權杖只會留在這台瀏覽器。'),
+  return h('section', { class: 'card stack' },
+    h('h2', {}, '開始使用 PF PRO'),
+    h('p', { class: 'lede' }, '請先設定你的資料來源網址與連線密碼。設定只會儲存在這台裝置的瀏覽器。'),
     h('button', { type: 'button', class: 'btn primary', onClick: () => ctx.go('settings') }, '前往設定'));
-}
-
-function stat(label, value) {
-  return h('div', {}, h('dt', {}, label), h('dd', { class: 'num' }, value));
-}
-
-function section(title, body, id) {
-  const props = { class: 'card' };
-  if (id) props.id = id;
-  return h('section', props, h('h2', {}, title), body);
-}
-
-function failNote(result, label = '這一段') {
-  const message = result && result.error ? explainError(result.error.message) : `${label}讀不到。`;
-  return h('p', { class: 'muted' }, message);
-}
-
-function missingFx(summary) {
-  const ids = summary.missing_fx || [];
-  if (!ids.length) return null;
-  return h('div', { class: 'banner dup', role: 'status' },
-    h('strong', {}, '有帳戶缺少匯率'),
-    h('p', {}, `${ids.join('、')} 未計入淨資產。請到記帳頁補一筆匯率。`));
-}
-
-function incomeBlock(report, categories) {
-  return h('div', { class: 'stack' },
-    h('dl', { class: 'split' },
-      stat('收入', formatTwd(report.income_twd)),
-      stat('支出', formatTwd(report.expense_twd))),
-    h('h3', {}, '支出分類'),
-    bars(categories.expense, 'expense'),
-    h('h3', {}, '收入分類'),
-    bars(categories.income, 'income'));
-}
-
-function bars(rows, tone) {
-  if (!rows.length) return h('p', { class: 'muted' }, '這個月還沒有。');
-  const max = Math.max(...rows.map((row) => row.amount), 1);
-  return h('div', { class: 'bars' }, rows.map((row) => h('div', { class: 'bar-row' },
-    h('span', {}, row.name),
-    h('span', { class: 'track' }, h('span', { class: `fill ${tone}`, style: `width:${Math.max(6, (row.amount / max) * 100)}%` })),
-    h('span', { class: 'num' }, formatTwd(row.amount)))));
-}
-
-function priceBlock(data) {
-  const valuations = data.last_valuations || [];
-  const stale = data.stale || [];
-  return h('div', { class: 'stack' },
-    h('h3', {}, '最後估值日'),
-    valuations.length
-      ? h('div', {}, valuations.map((row) => h('article', { class: 'acct' },
-        h('div', {},
-          h('p', { class: 'acct-name' }, row.name || row.symbol),
-          h('p', { class: 'muted' }, row.missing ? '尚無債券估值' : `${row.date}${row.is_stale ? ' · 已過期' : ''}`)),
-        h('p', { class: 'num' }, row.missing ? '—' : formatRate(row.value)))))
-      : h('p', { class: 'muted' }, '目前沒有債券估值。'),
-    h('h3', {}, '過期報價'),
-    stale.length
-      ? h('ul', { class: 'plain' }, stale.map((row) => h('li', {},
-        `${row.symbol} · ${kindLabel(row.kind)} · ${formatRate(row.value)} ${row.currency} · ${row.date}`)))
-      : h('p', { class: 'muted' }, '沒有超過門檻的報價。'));
-}
-
-function checkBlock(warnings) {
-  if (!warnings.length) {
-    return h('p', { class: 'ok-text' }, '目前沒有檢查警示。');
-  }
-  return h('ul', { class: 'plain warn' }, warnings.map((warning) => h('li', {}, warning)));
 }

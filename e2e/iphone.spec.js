@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 
 const token = ['mock', 'ledger', 'token'].join('-');
 const apiUrl = 'https://example.com/exec';
-const nav = ['總覽', '計畫', '持股卡', '紙上倉', '績效', '配置', '基金成分', '個股分析', '記帳', '明細', '設定'];
+const nav = ['今天', '研究', '計畫', '更多'];
 
 const summary = {
   ok: true,

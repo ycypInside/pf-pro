@@ -694,3 +694,100 @@ dialog.sheet::backdrop { background: rgba(22, 32, 28, 0.45); }
 }
 .cross-row { padding: 8px 0; border-top: 1px solid var(--line); }
 .cross-row h3, .fund-card h3, .look-row + h3 { margin: 8px 0 4px; font-size: 16px; }
+
+
+/* === PF PRO v3 Mobile UI === */
+.v3-top { padding: 10px 14px 8px; }
+.v3-page-title { font-size: 1.25rem; margin: 4px 0 0; }
+.nav.v3-nav-4 {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  overflow-x: visible;
+  gap: 2px;
+  padding: 6px 8px calc(6px + env(safe-area-inset-bottom, 0px));
+}
+.nav.v3-nav-4 a { min-width: 0; justify-content: center; padding: 6px 4px; font-size: 0.78rem; }
+
+.v3-block { padding: 14px; margin-bottom: 12px; }
+.v3-block-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+.v3-sec-title { font-size: 1rem; margin: 0; font-weight: 700; }
+.v3-calm { margin: 4px 0 8px; color: #1d6b4f; font-size: 0.92rem; }
+.v3-date-tag { font-size: 0.75rem; color: #5b6470; background: #f2ece2; padding: 2px 8px; border-radius: 999px; white-space: nowrap; }
+
+.v3-pill, .v3-badge {
+  display: inline-block; font-size: 0.74rem; padding: 2px 8px; border-radius: 999px; font-weight: 600; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis;
+}
+.v3-pill.red, .v3-badge.red { background: #fdecea; color: #9c4036; }
+.v3-pill.amber, .v3-badge.amber { background: #fef5e7; color: #8a5a12; }
+.v3-pill.ok, .v3-badge.ok { background: #eaf5ef; color: #1d6b4f; }
+.v3-pill.muted, .v3-badge.muted { background: #eef0f3; color: #5b6470; }
+
+.v3-dec-list { display: flex; flex-direction: column; gap: 6px; }
+.v3-dec-item { border: 1px solid #e5ddd0; border-radius: 10px; background: #fffcf7; overflow: hidden; }
+.v3-dec-summary {
+  display: flex; align-items: center; gap: 8px; padding: 9px 10px; cursor: pointer; list-style: none; font-size: 0.9rem; font-weight: 600;
+}
+.v3-dec-summary::-webkit-details-marker { display: none; }
+.v3-dec-title { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.v3-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+.v3-dot.red { background: #9c4036; }
+.v3-dot.amber { background: #c5841d; }
+.v3-dot.ok { background: #1d6b4f; }
+.v3-dec-body { padding: 0 10px 10px 26px; font-size: 0.85rem; color: #3d444d; }
+.v3-dec-actions { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+.v3-btn-sm { padding: 5px 10px; font-size: 0.8rem; min-height: 32px; }
+
+.v3-watch-box { margin-top: 10px; padding-top: 8px; border-top: 1px dashed #e0d6c6; }
+.v3-watch-row { display: flex; justify-content: space-between; gap: 8px; font-size: 0.85rem; padding: 4px 0; }
+.v3-subhead { font-size: 0.78rem; font-weight: 700; color: #5b6470; margin: 4px 0; }
+
+.v3-nw-main { margin: 4px 0 8px; }
+.v3-nw-num { font-size: 1.75rem; font-weight: 800; margin: 0; letter-spacing: -0.02em; color: #1a2338; }
+.v3-nw-delta { font-size: 0.9rem; margin: 2px 0 0; font-weight: 600; }
+.v3-nw-sub { padding-top: 8px; border-top: 1px solid #ece4d7; font-size: 0.86rem; }
+.v3-up { color: #9c4036; }
+.v3-down { color: #1d6b4f; }
+
+.v3-hold-list { display: flex; flex-direction: column; gap: 6px; }
+.v3-hold-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%;
+  text-align: left; background: #fffdf9; border: 1px solid #e7dfd2; border-radius: 10px; padding: 10px 12px; cursor: pointer;
+}
+.v3-hold-left { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1; }
+.v3-hold-name-line { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.v3-code { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 0.76rem; background: #eef1f7; color: #1f2a5c; padding: 1px 6px; border-radius: 5px; font-weight: 700; flex-shrink: 0; }
+.v3-hold-name { font-size: 0.94rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #1a2338; }
+.v3-hold-right { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; flex-shrink: 0; }
+.v3-price { font-size: 0.94rem; color: #1a2338; }
+.v3-pnl { font-size: 0.78rem; font-weight: 600; }
+
+.v3-details { margin-top: 10px; border-top: 1px solid #ece4d7; padding-top: 8px; font-size: 0.86rem; }
+.v3-details > summary { cursor: pointer; color: #1f2a5c; font-weight: 600; padding: 4px 0; }
+.v3-mini-list { margin: 6px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; color: #3d444d; }
+.v3-sub-group { margin-top: 6px; }
+
+.v3-back-row { margin-bottom: 8px; }
+.v3-detail-hero .v3-row-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+.v3-detail-name { font-size: 1.2rem; margin: 4px 0 0; }
+.v3-note { font-size: 0.86rem; color: #3d444d; margin: 8px 0 6px; }
+.v3-rule-list, .v3-bullets { margin: 6px 0 0; padding-left: 18px; font-size: 0.86rem; display: flex; flex-direction: column; gap: 4px; }
+.v3-kv-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 8px; }
+.v3-kv { background: #faf6ef; padding: 8px 10px; border-radius: 8px; display: flex; flex-direction: column; gap: 2px; }
+.v3-kv-label { font-size: 0.74rem; color: #5b6470; display: block; }
+.v3-kv-val { font-size: 0.92rem; color: #1a2338; word-break: break-word; }
+.v3-chart-canvas { width: 100%; height: auto; display: block; margin-top: 8px; }
+.v3-md-body { margin-top: 8px; font-size: 0.88rem; line-height: 1.55; overflow-x: auto; }
+
+.v3-seg { display: flex; gap: 6px; background: #ede6da; padding: 4px; border-radius: 10px; margin-bottom: 12px; }
+.v3-seg button {
+  flex: 1; border: 0; background: transparent; padding: 8px 6px; border-radius: 8px; font-size: 0.88rem; font-weight: 600; color: #4a5360; cursor: pointer;
+}
+.v3-seg button.on { background: #fff; color: #1f2a5c; box-shadow: 0 1px 3px rgba(0,0,0,0.08); }
+
+.v3-menu-list { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.v3-menu-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; text-align: left;
+  background: #fffdf9; border: 1px solid #e7dfd2; border-radius: 10px; padding: 12px; cursor: pointer;
+}
+.v3-menu-item p { margin: 2px 0 0; font-size: 0.8rem; }
+.v3-chev { color: #8c95a3; font-size: 1.2rem; font-weight: 700; }
