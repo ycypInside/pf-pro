@@ -1,4 +1,4 @@
-/** Pure helpers for PF PRO v3 mobile UI: leading-zero codes, cost handling, 4-tier holding sort, local decision log. */
+/** Pure helpers for PF PRO v3 mobile UI: leading-zero codes, cost handling, decision classification, weekly NW delta, 4-tier holding sort. */
 
 const DECIDED_KEY = 'pfpro.v3.decided';
 
@@ -89,6 +89,157 @@ export function formatShortDate(dateStr) {
   return `${Number(m[2])}/${Number(m[3])}`;
 }
 
+export function formatWan(twd) {
+  const n = Number(twd);
+  if (!Number.isFinite(n)) return '—';
+  return `${(n / 10000).toFixed(1)} 萬`;
+}
+
+/**
+ * Classify live decision items into:
+ * - urgent: freshly triggered price-line exits (consecutive_days <= confirm_days + 5), deduplicated to 1 per card
+ * - ongoing: long-standing breaches, drawdown reviews (dd_from_peak), cash brake, stale reminders (all preserved in collapsed drawer)
+ * - decided: items locally marked as handled by the user
+ */
+export function classifyV3Decisions(items, decidedMap = {}) {
+  const urgent = [];
+  const ongoing = [];
+  const decided = [];
+  const seenUrgentCards = new Set();
+
+  for (const it of items || []) {
+    if (it.kind === 'stale_quote') continue;
+    const ref = String(it.ref || it.title || '');
+    if (decidedMap[ref]) {
+      decided.push(it);
+      continue;
+    }
+    if (it.kind === 'exit_line') {
+      const detail = String(it.detail || '');
+      const cardKey = ref.split(':')[0] || it.title;
+      const ruleId = ref.split(':')[1] || '';
+      const dayMatch = detail.match(/連續\s*(\d+)\s*\/\s*(\d+)\s*日/);
+      const isDrawdown = detail.includes('自高點') || /^dd\d+/i.test(ruleId);
+      const isStaleRule = ruleId === 'stale' || detail.includes('報價日');
+
+      if (!isDrawdown && !isStaleRule && dayMatch) {
+        const consec = Number(dayMatch[1]);
+        const confirm = Number(dayMatch[2]);
+        if (consec <= confirm + 5 && !seenUrgentCards.has(cardKey)) {
+          seenUrgentCards.add(cardKey);
+          urgent.push({ ...it, badge: it.level === 'red' ? '近期觸發' : '留意確認' });
+          continue;
+        }
+      }
+      ongoing.push(it);
+      continue;
+    }
+    if (it.kind === 'dca_paused') {
+      ongoing.push(it);
+    }
+  }
+
+  return { urgent, ongoing, decided };
+}
+
+/**
+ * Compute real weekly net worth change from performance series (target ~7 days prior, within 5–10 days).
+ * Falls back accurately to nwDayChange if no weekly snapshot is available; never invents numbers.
+ */
+export function computeWeeklyChange(currentNw, perfSeries, nwDayChange) {
+  const cur = Number(currentNw);
+  const pts = (perfSeries || [])
+    .filter((p) => p && p.date && Number.isFinite(Number(p.nav)) && Number(p.nav) > 0)
+    .sort((a, b) => String(a.date).localeCompare(String(b.date)));
+
+  if (Number.isFinite(cur) && pts.length >= 2) {
+    const latest = pts[pts.length - 1];
+    const latestMs = Date.parse(latest.date);
+    if (Number.isFinite(latestMs)) {
+      const targetMs = latestMs - 7 * 86400000;
+      let best = null;
+      let bestDist = Infinity;
+      for (const p of pts) {
+        const ms = Date.parse(p.date);
+        const daysAgo = (latestMs - ms) / 86400000;
+        if (daysAgo >= 5 && daysAgo <= 10) {
+          const dist = Math.abs(ms - targetMs);
+          if (dist < bestDist) {
+            bestDist = dist;
+            best = p;
+          }
+        }
+      }
+      if (best) {
+        const prevNav = Number(best.nav);
+        const diffTwd = cur - prevNav;
+        return {
+          diffTwd,
+          diffPct: prevNav > 0 ? diffTwd / prevNav : null,
+          label: `較上週 ${formatShortDate(best.date)} 收盤`,
+          isWeekly: true,
+        };
+      }
+    }
+  }
+
+  if (nwDayChange && nwDayChange.change_twd != null) {
+    const diffTwd = Number(nwDayChange.change_twd);
+    const diffPct = nwDayChange.change_pct != null ? Number(nwDayChange.change_pct) : null;
+    const refLabel = nwDayChange.prev_date ? `較 ${formatShortDate(nwDayChange.prev_date)} 快照` : '較前期快照';
+    return { diffTwd, diffPct, label: refLabel, isWeekly: false };
+  }
+
+  return null;
+}
+
+/** Sum loan balances from accounts (fallback to total_liabilities_twd). */
+export function computeLoanBalanceTwd(balances, netWorthObj) {
+  let loanSum = 0;
+  let found = false;
+  for (const b of balances || []) {
+    if (b.type === 'loan' || b.account_type === 'loan') {
+      const v = Math.abs(Number(b.balance_twd ?? b.balance ?? 0));
+      if (Number.isFinite(v)) {
+        loanSum += v;
+        found = true;
+      }
+    }
+  }
+  if (found) return loanSum;
+  return Number(netWorthObj && netWorthObj.total_liabilities_twd) || 0;
+}
+
+/** Build a compact market price-date summary from live holdings. */
+export function summarizePriceDates(rows) {
+  let tw = '';
+  let us = '';
+  let fundMin = '';
+  let fundMax = '';
+  for (const r of rows || []) {
+    const d = String(r.priceDate || '').trim();
+    if (!d) continue;
+    const aid = String(r.assetId || '');
+    if (aid.startsWith('TW-')) {
+      if (d > tw) tw = d;
+    } else if (aid.startsWith('US-')) {
+      if (d > us) us = d;
+    } else if (aid.startsWith('FUND-')) {
+      if (!fundMin || d < fundMin) fundMin = d;
+      if (d > fundMax) fundMax = d;
+    }
+  }
+  const parts = [];
+  if (tw) parts.push(`台股 ${formatShortDate(tw)} 收盤`);
+  if (us) parts.push(`美股 ${formatShortDate(us)} 收盤`);
+  if (fundMax) {
+    parts.push(fundMin && fundMin !== fundMax
+      ? `基金 ${formatShortDate(fundMin)}–${formatShortDate(fundMax)} 淨值`
+      : `基金 ${formatShortDate(fundMax)} 淨值`);
+  }
+  return parts.join(' · ');
+}
+
 /** Merge holdings, cards, and alerts into v3 display rows with 4-tier exit-proximity sort. */
 export function buildV3Holdings(holdings, cards, alerts, decidedMap = {}) {
   const cardByAsset = new Map();
@@ -117,7 +268,6 @@ export function buildV3Holdings(holdings, cards, alerts, decidedMap = {}) {
     }
   }
 
-  // Group multi-account lots of the same asset_id for clean mobile rows
   const grouped = new Map();
   for (const h of holdings || []) {
     if (!(Number(h.quantity) > 0)) continue;
@@ -168,7 +318,6 @@ export function buildV3Holdings(holdings, cards, alerts, decidedMap = {}) {
     const rowAlerts = (alertsByAsset.get(row.assetId) || []).filter((a) => a.level === 'red' || a.level === 'amber');
     const activeRules = (card && card.rules || []).filter((r) => r.status === 'active');
 
-    // Compute closest price exit rule distance
     let bestDist = null;
     let bestRule = null;
     let hasTriggered = false;

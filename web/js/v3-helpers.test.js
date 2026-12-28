@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildV3Holdings, computeInvestmentProfit, displaySymbol, extractReportSummary, hasKnownCost } from './v3-helpers.js';
+import {
+  buildV3Holdings,
+  classifyV3Decisions,
+  computeInvestmentProfit,
+  computeLoanBalanceTwd,
+  computeWeeklyChange,
+  displaySymbol,
+  extractReportSummary,
+  hasKnownCost,
+  summarizePriceDates,
+} from './v3-helpers.js';
 
 test('displaySymbol preserves leading zeros for TW-00xxx ETFs', () => {
   assert.equal(displaySymbol('TW-0050', 50), '0050');
@@ -21,6 +31,48 @@ test('hasKnownCost & computeInvestmentProfit exclude missing/zero cost holdings'
   assert.equal(res.pnlTwd, 5000);
   assert.equal(res.costTwd, 10000);
   assert.deepEqual(res.excluded, ['鴻海']);
+});
+
+test('classifyV3Decisions separates fresh triggers from ongoing/long-standing alerts without dropping any', () => {
+  const items = [
+    { kind: 'exit_line', level: 'red', ref: '2317:all', title: '鴻海：考慮全部了結', detail: '收盤 223 / 線 226.5，連續 4/1 日' },
+    { kind: 'exit_line', level: 'amber', ref: '2317:part', title: '鴻海：考慮部分了結', detail: '收盤 223 / 線 237，連續 30/3 日' },
+    { kind: 'exit_line', level: 'red', ref: 'MU:hard', title: '美光：考慮出場', detail: '收盤 760.19 / 線 902，連續 39/1 日' },
+    { kind: 'exit_line', level: 'red', ref: '2880:dd25', title: '華南金：回檔', detail: '自高點 51.9 回檔 -30.8%（門檻 25%）' },
+    { kind: 'dca_paused', level: 'amber', ref: 'dca-1', title: '現金煞車', detail: '淨現金低於 2%' },
+  ];
+  const { urgent, ongoing, decided } = classifyV3Decisions(items, {});
+  assert.equal(urgent.length, 1);
+  assert.equal(urgent[0].ref, '2317:all');
+  assert.equal(ongoing.length, 4);
+  assert.equal(decided.length, 0);
+});
+
+test('computeWeeklyChange uses real 7-day performance point when available and falls back accurately', () => {
+  const series = [
+    { date: '2026-12-21', nav: 13000000 },
+    { date: '2026-12-27', nav: 12800000 },
+    { date: '2026-12-28', nav: 12900000 },
+  ];
+  const wk = computeWeeklyChange(12900000, series, null);
+  assert.equal(wk.isWeekly, true);
+  assert.equal(wk.diffTwd, -100000);
+  assert.equal(wk.label, '較上週 12/21 收盤');
+
+  const fb = computeWeeklyChange(12900000, [], { change_twd: -12000, change_pct: -0.001, prev_date: '2026-12-25' });
+  assert.equal(fb.isWeekly, false);
+  assert.equal(fb.label, '較 12/25 快照');
+});
+
+test('computeLoanBalanceTwd & summarizePriceDates compute from live rows', () => {
+  assert.equal(computeLoanBalanceTwd([{ type: 'loan', balance_twd: -1146038 }], {}), 1146038);
+  const summary = summarizePriceDates([
+    { assetId: 'TW-0050', priceDate: '2026-12-28' },
+    { assetId: 'US-MU', priceDate: '2026-12-24' },
+    { assetId: 'FUND-ACIC01', priceDate: '2026-12-24' },
+    { assetId: 'FUND-JFZF3', priceDate: '2026-12-23' },
+  ]);
+  assert.equal(summary, '台股 12/28 收盤 · 美股 12/24 收盤 · 基金 12/23–12/24 淨值');
 });
 
 test('buildV3Holdings sorts by 4 tiers and separates watch/sold items', () => {
