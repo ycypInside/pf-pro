@@ -939,7 +939,7 @@ test('紙上倉 stays separate from real holdings', async ({ page }) => {
   await expect(page.getByText('2330 台積電')).toBeVisible();
   await expect(page.getByText('元大台灣50')).toHaveCount(0);
   await expect(page.getByText('NT$98,765,432.10')).toHaveCount(0);
-  await fits(page, '紙上倉');
+  await fits(page, '模擬交易');
 });
 
 test('基金成分 shows holdings, overlap, and shared names', async ({ page }) => {
