@@ -240,10 +240,104 @@ function limitN_(limit) {
   return n;
 }
 
-function transactionsPayload_(limit) {
-  var rows = readTable_('Transactions').map(strip_);
+function txnYmd_(v) {
+  return fmtDate_(v === undefined || v === null ? '' : v).slice(0, 10);
+}
+
+function isYmd_(s) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(String(s || ''));
+}
+
+function shiftYmd_(ymd, days) {
+  var parts = String(ymd).split('-');
+  var d = new Date(Date.UTC(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]) + days));
+  var m = d.getUTCMonth() + 1;
+  var day = d.getUTCDate();
+  return d.getUTCFullYear() + '-' + (m < 10 ? '0' : '') + m + '-' + (day < 10 ? '0' : '') + day;
+}
+
+function txnIsVoid_(r) {
+  return String(r.status || '').trim().toLowerCase() === 'void' || String(r.voided_at || '').trim() !== '';
+}
+
+/**
+ * q=transactions. Optional filters: from, to (YYYY-MM-DD, inclusive), account_id, request_id_prefix.
+ * With no filters the old behaviour stays: newest first, default 50, max 200.
+ * With any filter and no explicit limit, up to 200 matching rows are returned.
+ */
+function transactionsPayload_(limit, filters) {
+  var f = filters || {};
+  var from = String(f.from || '').trim();
+  var to = String(f.to || '').trim();
+  var accountId = String(f.account_id || '').trim();
+  var prefix = String(f.request_id_prefix || '').trim();
+  if (from && !isYmd_(from)) return { ok: false, error: 'from must be YYYY-MM-DD' };
+  if (to && !isYmd_(to)) return { ok: false, error: 'to must be YYYY-MM-DD' };
+  var filtered = !!(from || to || accountId || prefix);
+  var rows = [];
+  readTable_('Transactions').forEach(function (r) {
+    if (filtered) {
+      var d = txnYmd_(r.date);
+      if (from && d < from) return;
+      if (to && d > to) return;
+      if (accountId && String(r.account_id || '').trim() !== accountId) return;
+      if (prefix && String(r.request_id || '').trim().indexOf(prefix) !== 0) return;
+    }
+    rows.push(strip_(r));
+  });
   rows.sort(compareRecent_);
-  return { ok: true, transactions: rows.slice(0, limitN_(limit)) };
+  var n = (filtered && (limit === undefined || limit === null || String(limit) === '')) ? 200 : limitN_(limit);
+  var out = { ok: true, transactions: rows.slice(0, n) };
+  if (filtered) {
+    out.filters = { from: from, to: to, account_id: accountId, request_id_prefix: prefix };
+    out.matched = rows.length;
+  }
+  return out;
+}
+
+/**
+ * q=dupcheck&date=YYYY-MM-DD&amount=N[&account_id=X]
+ * Active (non-void) transactions within +/-2 days of date whose absolute amount equals N.
+ * account_id omitted: all accounts.
+ */
+function dupcheckPayload_(p) {
+  var date = String(p.date || '').trim();
+  var amountRaw = String(p.amount === undefined || p.amount === null ? '' : p.amount).trim().replace(/,/g, '');
+  var accountId = String(p.account_id || '').trim();
+  if (!isYmd_(date)) return { ok: false, error: 'date must be YYYY-MM-DD' };
+  if (!amountRaw || !isFinite(Number(amountRaw))) return { ok: false, error: 'amount required' };
+  var target = Math.round(Math.abs(Number(amountRaw)) * 100);
+  var from = shiftYmd_(date, -2);
+  var to = shiftYmd_(date, 2);
+  var matches = [];
+  readTable_('Transactions').forEach(function (r) {
+    if (txnIsVoid_(r)) return;
+    if (accountId && String(r.account_id || '').trim() !== accountId) return;
+    var d = txnYmd_(r.date);
+    if (d < from || d > to) return;
+    var amt = Number(r.amount);
+    if (!isFinite(amt) || Math.round(Math.abs(amt) * 100) !== target) return;
+    matches.push({
+      txn_id: String(r.txn_id || ''),
+      trade_id: String(r.trade_id || ''),
+      date: d,
+      account_id: String(r.account_id || ''),
+      txn_type: String(r.txn_type || ''),
+      amount: amt,
+      currency: String(r.currency || ''),
+      category: String(r.category || ''),
+      description: String(r.description || ''),
+      flow_class: String(r.flow_class || ''),
+      status: String(r.status || 'active'),
+      request_id: String(r.request_id || ''),
+      created_by: String(r.created_by || '')
+    });
+  });
+  matches.sort(function (a, b) {
+    if (a.date !== b.date) return a.date < b.date ? 1 : -1;
+    return a.txn_id < b.txn_id ? 1 : -1;
+  });
+  return { ok: true, date: date, amount: target / 100, account_id: accountId, from: from, to: to, count: matches.length, matches: matches };
 }
 
 function tradesPayload_(limit) {
